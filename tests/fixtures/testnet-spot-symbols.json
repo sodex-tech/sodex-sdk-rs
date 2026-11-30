@@ -1,0 +1,35 @@
+{
+  "code": 0,
+  "timestamp": 1796021430671,
+  "data": [
+    {
+      "id": 18,
+      "name": "TESTBTC_vUSDC",
+      "displayName": "TESTBTC/USDC",
+      "baseCoinID": 39,
+      "baseCoin": "TESTBTC",
+      "baseCoinPrecision": 8,
+      "quoteCoinID": 0,
+      "quoteCoin": "vUSDC",
+      "quoteCoinPrecision": 6,
+      "pricePrecision": 0,
+      "tickSize": "1",
+      "minPrice": "1",
+      "maxPrice": "0",
+      "quantityPrecision": 5,
+      "stepSize": "0.00001",
+      "minQuantity": "0.00001",
+      "maxQuantity": "0",
+      "marketMinQuantity": "0.00001",
+      "marketMaxQuantity": "0",
+      "minNotional": "5",
+      "maxNotional": "0",
+      "buyLimitUpRatio": "5",
+      "sellLimitDownRatio": "0.8",
+      "marketDeviationRatio": "0.1",
+      "makerFee": "0.00035",
+      "takerFee": "0.00065",
+      "status": "TRADING"
+    }
+  ]
+}

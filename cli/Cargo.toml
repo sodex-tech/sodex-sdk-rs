@@ -1,0 +1,29 @@
+[package]
+name = "sodex-cli"
+description = "Terminal client for SoDEX"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+documentation = "https://docs.sodex.com/for-developers/api-reference"
+readme = "README.md"
+keywords = ["sodex", "trading", "valuechain", "evm"]
+categories = ["command-line-utilities"]
+
+[[bin]]
+name = "sodex"
+path = "src/main.rs"
+
+[dependencies]
+sodex-sdk = { path = "..", version = "0.1.0", features = ["evm"] }
+clap = { version = "4", features = ["derive", "env"] }
+anyhow = "1"
+serde_json.workspace = true
+serde.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal"] }
+alloy = { workspace = true, features = ["signer-local", "signer-keystore"] }
+rpassword = "7"
+zeroize = "1"
+tempfile = "3"
+rand = "0.8"

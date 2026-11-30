@@ -1,0 +1,711 @@
+[
+  {
+    "market": "spot",
+    "channel": "ticker",
+    "kind": "snapshot",
+    "data": [
+      {
+        "A": "0",
+        "B": "0.0202",
+        "C": 1796022503288,
+        "E": 1796022506276,
+        "O": 1795936140000,
+        "P": 0,
+        "Q": "0",
+        "a": "0",
+        "b": "5000",
+        "c": "5000",
+        "h": "5000",
+        "l": "5000",
+        "o": "5000",
+        "p": "0",
+        "q": "0",
+        "s": "vETH_vUSDC",
+        "v": "0",
+        "w": "0"
+      }
+    ],
+    "network": "testnet"
+  },
+  {
+    "market": "spot",
+    "channel": "miniTicker",
+    "kind": "snapshot",
+    "data": [
+      {
+        "E": 1796022506177,
+        "c": "5000",
+        "h": "5000",
+        "l": "5000",
+        "o": "5000",
+        "q": "0",
+        "s": "vETH_vUSDC",
+        "v": "0"
+      }
+    ],
+    "network": "testnet"
+  },
+  {
+    "market": "spot",
+    "channel": "bookTicker",
+    "kind": "snapshot",
+    "data": [
+      {
+        "A": "0",
+        "B": "0.0202",
+        "E": 1796022506292,
+        "a": "0",
+        "b": "5000",
+        "s": "vETH_vUSDC",
+        "u": 1331069139
+      }
+    ],
+    "network": "testnet"
+  },
+  {
+    "market": "spot",
+    "channel": "l2Book",
+    "kind": "snapshot",
+    "data": {
+      "E": 1796022506304,
+      "a": [],
+      "b": [
+        [
+          "5000",
+          "0.0202"
+        ],
+        [
+          "2068.7",
+          "6.4871"
+        ]
+      ],
+      "s": "vETH_vUSDC",
+      "u": 1331069139
+    },
+    "network": "testnet"
+  },
+  {
+    "market": "spot",
+    "channel": "l4Book",
+    "kind": "snapshot",
+    "data": {
+      "E": 1796022506195,
+      "a": [],
+      "b": [
+        [
+          "5000",
+          "0.0202"
+        ],
+        [
+          "2068.7",
+          "6.4871"
+        ]
+      ],
+      "s": "vETH_vUSDC",
+      "u": 1331069139
+    },
+    "network": "testnet"
+  },
+  {
+    "market": "spot",
+    "channel": "candle",
+    "kind": "update",
+    "data": {
+      "T": 1796022506236,
+      "c": "5000",
+      "h": "5000",
+      "i": "1m",
+      "l": "5000",
+      "n": 0,
+      "o": "5000",
+      "q": "0",
+      "s": "vETH_vUSDC",
+      "t": 1796022480000,
+      "v": "0",
+      "x": false
+    },
+    "network": "testnet"
+  },
+  {
+    "market": "spot",
+    "channel": "allTicker",
+    "kind": "snapshot",
+    "data": [
+      {
+        "A": "0",
+        "B": "0.0044",
+        "C": 1796022503288,
+        "E": 1796022506315,
+        "O": 1795936140000,
+        "P": 0,
+        "Q": "0",
+        "a": "0",
+        "b": "3809.9",
+        "c": "4482.2",
+        "h": "4482.2",
+        "l": "4482.2",
+        "o": "4482.2",
+        "p": "0",
+        "q": "0",
+        "s": "vXAUt_vUSDC",
+        "v": "0",
+        "w": "0"
+      }
+    ],
+    "network": "testnet"
+  },
+  {
+    "market": "spot",
+    "channel": "allMiniTicker",
+    "kind": "snapshot",
+    "data": [
+      {
+        "E": 1796022507542,
+        "c": "76.05",
+        "h": "76.05",
+        "l": "76.05",
+        "o": "76.05",
+        "q": "0",
+        "s": "vSOL_vUSDC",
+        "v": "0"
+      }
+    ],
+    "network": "testnet"
+  },
+  {
+    "market": "spot",
+    "channel": "allBookTicker",
+    "kind": "snapshot",
+    "data": [
+      {
+        "A": "0",
+        "B": "16.996",
+        "E": 1796022507534,
+        "a": "0",
+        "b": "60",
+        "s": "vLTC_vUSDC",
+        "u": 37831275
+      }
+    ],
+    "network": "testnet"
+  },
+  {
+    "market": "spot",
+    "channel": "accountState",
+    "kind": "snapshot",
+    "data": {
+      "B": [
+        {
+          "a": "vUSDC",
+          "i": 0,
+          "l": "0",
+          "t": "99.377951477"
+        },
+        {
+          "a": "vBTC",
+          "i": 1,
+          "l": "0",
+          "t": "0.000009922"
+        }
+      ],
+      "O": null,
+      "TO": null,
+      "aid": 42,
+      "uid": 41,
+      "user": "0x1111111111111111111111111111111111111111"
+    },
+    "network": "testnet"
+  },
+  {
+    "market": "perps",
+    "channel": "ticker",
+    "kind": "snapshot",
+    "data": [
+      {
+        "A": "0.16668",
+        "B": "0.16671",
+        "C": 1796022506294,
+        "E": 1796022508798,
+        "O": 1795936140000,
+        "P": 0,
+        "Q": "0",
+        "a": "59995",
+        "b": "59982",
+        "c": "59228",
+        "h": "59228",
+        "l": "59228",
+        "o": "59228",
+        "p": "0",
+        "q": "0",
+        "s": "BTC-USD",
+        "v": "0",
+        "w": "0"
+      }
+    ],
+    "network": "testnet"
+  },
+  {
+    "market": "perps",
+    "channel": "miniTicker",
+    "kind": "snapshot",
+    "data": [
+      {
+        "E": 1796022508811,
+        "c": "59228",
+        "h": "59228",
+        "l": "59228",
+        "o": "59228",
+        "q": "0",
+        "s": "BTC-USD",
+        "v": "0"
+      }
+    ],
+    "network": "testnet"
+  },
+  {
+    "market": "perps",
+    "channel": "bookTicker",
+    "kind": "snapshot",
+    "data": [
+      {
+        "A": "0.16668",
+        "B": "0.16672",
+        "E": 1796022508749,
+        "a": "59993",
+        "b": "59980",
+        "s": "BTC-USD",
+        "u": 1705666329
+      }
+    ],
+    "network": "testnet"
+  },
+  {
+    "market": "perps",
+    "channel": "l2Book",
+    "kind": "snapshot",
+    "data": {
+      "E": 1796022508704,
+      "a": [
+        [
+          "59993",
+          "0.16668"
+        ],
+        [
+          "59994",
+          "0.16668"
+        ]
+      ],
+      "b": [
+        [
+          "59980",
+          "0.16672"
+        ],
+        [
+          "59979",
+          "0.16672"
+        ]
+      ],
+      "s": "BTC-USD",
+      "u": 1705666329
+    },
+    "network": "testnet"
+  },
+  {
+    "market": "perps",
+    "channel": "l4Book",
+    "kind": "snapshot",
+    "data": {
+      "E": 1796022509972,
+      "a": [
+        [
+          "59993",
+          "0.16668"
+        ],
+        [
+          "59994",
+          "0.16668"
+        ]
+      ],
+      "b": [
+        [
+          "59980",
+          "0.16672"
+        ],
+        [
+          "59979",
+          "0.16672"
+        ]
+      ],
+      "s": "BTC-USD",
+      "u": 1705666329
+    },
+    "network": "testnet"
+  },
+  {
+    "market": "perps",
+    "channel": "candle",
+    "kind": "update",
+    "data": {
+      "T": 1796022509935,
+      "c": "59228",
+      "h": "59228",
+      "i": "1m",
+      "l": "59228",
+      "n": 0,
+      "o": "59228",
+      "q": "0",
+      "s": "BTC-USD",
+      "t": 1796022480000,
+      "v": "0",
+      "x": false
+    },
+    "network": "testnet"
+  },
+  {
+    "market": "perps",
+    "channel": "allTicker",
+    "kind": "snapshot",
+    "data": [
+      {
+        "A": "0",
+        "B": "0",
+        "C": 1796022509238,
+        "E": 1796022509980,
+        "O": 1795936140000,
+        "P": 0,
+        "Q": "0",
+        "a": "0",
+        "b": "0",
+        "c": "0.08631",
+        "h": "0.08631",
+        "l": "0.08631",
+        "o": "0.08631",
+        "p": "0",
+        "q": "0",
+        "s": "WLFI-USD",
+        "v": "0",
+        "w": "0"
+      }
+    ],
+    "network": "testnet"
+  },
+  {
+    "market": "perps",
+    "channel": "allMiniTicker",
+    "kind": "snapshot",
+    "data": [
+      {
+        "E": 1796022511245,
+        "c": "0.08631",
+        "h": "0.08631",
+        "l": "0.08631",
+        "o": "0.08631",
+        "q": "0",
+        "s": "WLFI-USD",
+        "v": "0"
+      }
+    ],
+    "network": "testnet"
+  },
+  {
+    "market": "perps",
+    "channel": "allBookTicker",
+    "kind": "snapshot",
+    "data": [
+      {
+        "A": "5.7368",
+        "B": "5.89143",
+        "E": 1796022511267,
+        "a": "87964",
+        "b": "87956",
+        "s": "TESTBTC-USD",
+        "u": 425585
+      }
+    ],
+    "network": "testnet"
+  },
+  {
+    "market": "perps",
+    "channel": "markPrice",
+    "kind": "snapshot",
+    "data": [
+      {
+        "E": 1796022511180,
+        "T": 1796025600000,
+        "i": "60020",
+        "oi": "96.66274",
+        "p": "59987",
+        "r": "0.0000125",
+        "s": "BTC-USD"
+      }
+    ],
+    "network": "testnet"
+  },
+  {
+    "market": "perps",
+    "channel": "allMarkPrice",
+    "kind": "snapshot",
+    "data": [
+      {
+        "E": 1796022512460,
+        "T": 1796025600000,
+        "i": "0.00926",
+        "oi": "59498",
+        "p": "0.00926",
+        "r": "0.0000125",
+        "s": "MON-USD"
+      }
+    ],
+    "network": "testnet"
+  },
+  {
+    "market": "perps",
+    "channel": "coinPrice",
+    "kind": "snapshot",
+    "data": [
+      {
+        "E": 1796022512467,
+        "a": "vUSDC",
+        "i": 0,
+        "mr": "1",
+        "p": "1"
+      }
+    ],
+    "network": "testnet"
+  },
+  {
+    "market": "perps",
+    "channel": "allCoinPrice",
+    "kind": "snapshot",
+    "data": [
+      {
+        "E": 1796022512437,
+        "a": "tBTC",
+        "i": 13,
+        "mr": "0",
+        "p": "0"
+      }
+    ],
+    "network": "testnet"
+  },
+  {
+    "market": "perps",
+    "channel": "accountState",
+    "kind": "snapshot",
+    "data": {
+      "B": [
+        {
+          "a": "vUSDC",
+          "am": "0",
+          "at": "0",
+          "aw": "0",
+          "co": "0",
+          "i": 0,
+          "iw": "0",
+          "mr": "1",
+          "px": "1",
+          "wb": "0.000000176",
+          "wm": "0.000000176"
+        }
+      ],
+      "O": null,
+      "P": null,
+      "S": [
+        {
+          "l": 20,
+          "m": "CROSS",
+          "s": "BTC-USD"
+        }
+      ],
+      "TO": null,
+      "aid": 42,
+      "am": "0.000000176",
+      "ami": "0.000000176",
+      "amw": "0.000000176",
+      "av": "0.000000176",
+      "cm": "0",
+      "im": "0",
+      "mm": "0",
+      "mmr": "0",
+      "ocm": "0",
+      "oim": "0",
+      "uid": 41,
+      "user": "0x1111111111111111111111111111111111111111"
+    },
+    "network": "testnet"
+  },
+  {
+    "network": "mainnet",
+    "market": "spot",
+    "channel": "trade",
+    "kind": "update",
+    "data": [
+      {
+        "E": 1796022996759,
+        "S": "SELL",
+        "T": 1796022996750,
+        "bi": 1001,
+        "p": "59965",
+        "q": "0.00001",
+        "s": "vBTC_vUSDC",
+        "si": 2140,
+        "t": 3411751
+      }
+    ]
+  },
+  {
+    "network": "mainnet",
+    "market": "spot",
+    "channel": "l4Book",
+    "kind": "snapshot",
+    "data": {
+      "E": 1796022989924,
+      "a": [
+        [
+          "59965",
+          "0.02642"
+        ],
+        [
+          "59966",
+          "0.02661"
+        ]
+      ],
+      "b": [
+        [
+          "59964",
+          "0.03406"
+        ],
+        [
+          "59963",
+          "0.04102"
+        ]
+      ],
+      "s": "vBTC_vUSDC",
+      "u": 1999501919
+    }
+  },
+  {
+    "network": "mainnet",
+    "market": "spot",
+    "channel": "l4Book",
+    "kind": "update",
+    "data": {
+      "E": 1796022989980,
+      "U": 1999501920,
+      "a": [
+        [
+          "59965",
+          "0.02796"
+        ],
+        [
+          "59966",
+          "0.03481"
+        ]
+      ],
+      "b": [
+        [
+          "59964",
+          "0.0396"
+        ],
+        [
+          "59963",
+          "0.03923"
+        ]
+      ],
+      "s": "vBTC_vUSDC",
+      "u": 1999502040
+    }
+  },
+  {
+    "network": "mainnet",
+    "market": "perps",
+    "channel": "trade",
+    "kind": "update",
+    "data": [
+      {
+        "E": 1796022990814,
+        "S": "BUY",
+        "T": 1796022990771,
+        "bi": 1002,
+        "p": "60003",
+        "q": "0.00018",
+        "s": "BTC-USD",
+        "si": 2402,
+        "t": 18496074
+      }
+    ]
+  },
+  {
+    "network": "mainnet",
+    "market": "perps",
+    "channel": "trade",
+    "kind": "update",
+    "data": [
+      {
+        "E": 1796022990981,
+        "S": "SELL",
+        "T": 1796022990945,
+        "bi": 2402,
+        "p": "60002",
+        "q": "0.00018",
+        "s": "BTC-USD",
+        "si": 232481,
+        "t": 18496076
+      }
+    ]
+  },
+  {
+    "network": "mainnet",
+    "market": "perps",
+    "channel": "l4Book",
+    "kind": "snapshot",
+    "data": {
+      "E": 1796022989880,
+      "a": [
+        [
+          "60003",
+          "2.1965"
+        ],
+        [
+          "60004",
+          "0.90081"
+        ]
+      ],
+      "b": [
+        [
+          "60002",
+          "1.29836"
+        ],
+        [
+          "60001",
+          "0.88462"
+        ]
+      ],
+      "s": "BTC-USD",
+      "u": 3645365036
+    }
+  },
+  {
+    "network": "mainnet",
+    "market": "perps",
+    "channel": "l4Book",
+    "kind": "update",
+    "data": {
+      "E": 1796022990114,
+      "U": 3645365037,
+      "a": [],
+      "b": [
+        [
+          "60002",
+          "1.29854"
+        ],
+        [
+          "30001",
+          "0.0007"
+        ]
+      ],
+      "s": "BTC-USD",
+      "u": 3645365039
+    }
+  }
+]

@@ -1,0 +1,32 @@
+name: Rust workspace
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.94.1 --profile minimal --component rustfmt --component clippy
+      - run: cargo +1.94.1 fmt --all --check
+      - run: cargo +1.94.1 clippy --locked --workspace --all-features --all-targets -- -D warnings
+      - run: cargo +1.94.1 test --locked --workspace --all-features --all-targets
+      - run: cargo +1.94.1 test --locked --workspace --doc --all-features
+      - run: |
+          cargo +1.94.1 check --locked -p sodex-sdk --no-default-features
+          for feature in http ws evm; do
+            cargo +1.94.1 check --locked -p sodex-sdk --no-default-features --features "$feature"
+          done
+      - run: |
+          for features in http ws evm http,ws http,evm; do
+            cargo +1.94.1 check --locked -p sodex-sdk --examples --no-default-features --features "$features"
+          done
+          cargo +1.94.1 run --locked -p sodex-sdk --no-default-features --example sign_order
+          cargo +1.94.1 run --locked -p sodex-sdk --no-default-features --example batch_prepare
+          cargo +1.94.1 run --locked -p sodex-sdk --no-default-features --example error_handling
+          cargo +1.94.1 run --locked -p sodex-sdk --no-default-features --example passive_quote

@@ -1,0 +1,9 @@
+{
+  "source": "Mainnet exchange order signing vector",
+  "payload": {"type":"newOrder","params":{"accountID":12345,"symbolID":1,"orders":[{"clOrdID":"my-order-1","modifier":1,"side":1,"type":2,"timeInForce":3,"quantity":"0.001","reduceOnly":false,"positionSide":1}]}},
+  "network": "mainnet",
+  "nonce": 1760373925001,
+  "payload_hash": "0x24d973a9f714c68e80bf214cbd6a39798da4022b17d43719ec6017f19f4685a7",
+  "digest": "0xc9b91a4e4b1546e877a219a7b4a40c7c394815a2e2788366780cbf8df6f9da5a",
+  "typed_signature": "0x0120f43c779a937112a9993194b3f94d9c441a389901c75e9a8251216c146ef66403a59d722cbf3eeb4ab77d8222ab1aa81c40323ba1aad7e88bb1787e40834c7d01"
+}

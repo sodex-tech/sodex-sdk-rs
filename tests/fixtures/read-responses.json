@@ -1,0 +1,500 @@
+{
+  "perps-ticker": [
+    {
+      "symbol": "BTC-USD",
+      "lastPx": "59228",
+      "lastSz": "0.0002",
+      "openPx": "60169",
+      "highPx": "60169",
+      "lowPx": "59136",
+      "volume": "0.01012",
+      "quoteVolume": "598.89676",
+      "vwap": "59179.5217391304347826",
+      "change": "-941",
+      "changePct": -1.5639282687098,
+      "askPx": "60022",
+      "askSz": "0.1666",
+      "bidPx": "60009",
+      "bidSz": "0.16664",
+      "openTime": 1795833285974,
+      "closeTime": 1795919685974,
+      "fundingRate": "0.0000125",
+      "nextFundingTime": 1796022000000,
+      "indexPrice": "60046",
+      "markPrice": "60019",
+      "openInterest": "96.66274"
+    }
+  ],
+  "perps-candles": [
+    {
+      "t": 1796021580000,
+      "o": "59228",
+      "h": "59228",
+      "l": "59228",
+      "c": "59228",
+      "v": "0",
+      "q": "0",
+      "n": 0
+    }
+  ],
+  "perps-trades": [
+    {
+      "t": 101,
+      "T": 1700000001000,
+      "s": "BTC-USD",
+      "S": "SELL",
+      "p": "50000",
+      "q": "0.0012"
+    }
+  ],
+  "mark-price": [
+    {
+      "symbol": "BTC-USD",
+      "openInterest": "96.66274",
+      "markPrice": "60017",
+      "indexPrice": "60046",
+      "fundingRate": "0.0000125",
+      "nextFundingTime": 1796022000000
+    }
+  ],
+  "wealth-detail": {
+    "fundId": "CXMT",
+    "name": "CXMT",
+    "fundType": "escrow_vault",
+    "fundStatus": "live",
+    "nav": "5.560229144873177384",
+    "aum": "20340.172632",
+    "asOf": "2026-11-30T01:31:06Z",
+    "share": {
+      "coin": "aCXMT",
+      "address": "0x9876b381a94876ea8fea56b625e15556fb450629",
+      "decimals": 18
+    },
+    "contracts": {
+      "vault": "0x9876b381a94876ea8fea56b625e15556fb450629",
+      "market": "0xfc1ffe2f3c39a2c126d26dcd45d03439e491ecec",
+      "asset": "0xcb7f80dff2727c791fa491722c428e6657f7e2c6",
+      "subscription": "0xecb74e25a87fe8793175894ebac01c72677f13b8"
+    },
+    "chainConfig": {
+      "assetDecimals": 6,
+      "minDeposit": "1",
+      "minRedeemShares": "0.5",
+      "mgmtFeeRate": "0",
+      "perfFeeRate": "0",
+      "exchangeRate": "5560229144873177384",
+      "paused": false,
+      "asOfBlock": 17561129
+    },
+    "subscription": {
+      "subscribeDeadline": 1785803400,
+      "unsubscribeDeadline": 1785112200,
+      "totalSubscribed": "181692.07",
+      "minimumSubscribeAmount": "0"
+    }
+  },
+  "wealth-markets": {
+    "quotes": [
+      {
+        "fundId": "antb",
+        "symbol": "ANTB.ssi",
+        "fundType": "ssi-v2",
+        "currency": "USD",
+        "price": "9.778095",
+        "prevClose": "9.662755",
+        "changePct": "1.19365543",
+        "roi24h": "1.68077372",
+        "asOf": "2026-11-30T06:52:58Z",
+        "priceSource": "sample_market_feed",
+        "priceStatus": "ready"
+      },
+      {
+        "fundId": "Morpho-Earn",
+        "symbol": "soUSDC",
+        "fundType": "bridged_vault",
+        "currency": "USD",
+        "price": "1.010642751209246000",
+        "roi24h": "0.01139316",
+        "apy24h": "4.24593336",
+        "apy7d": "4.24198489",
+        "apy1M": "4.97988273",
+        "asOf": "2026-11-30T05:00:00Z",
+        "priceSource": "sample_vault_feed",
+        "priceStatus": "ready",
+        "yieldBasis": "net_excluding_rewards",
+        "yieldSource": "sample_vault_feed",
+        "yieldAsOf": "2026-11-30T06:28:50Z",
+        "yieldStatus": "ready"
+      }
+    ]
+  },
+  "mirror-assets": [
+    {
+      "assetName": "USDC",
+      "valueChainMetadata": {
+        "tokenName": "SoDexToken: USDC",
+        "tokenSymbol": "vUSDC",
+        "tokenDecimals": 6,
+        "evmAddress": "0xcb7F80Dff2727c791fA491722c428e6657f7e2c6",
+        "isNativeToken": false
+      },
+      "sodexMetadata": {
+        "id": 0,
+        "name": "vUSDC",
+        "tokenPrice": "1",
+        "marginRatio": "1"
+      },
+      "chains": [
+        {
+          "chainName": "ARBITRUM_ETH",
+          "isNativeToken": false,
+          "tokenAddress": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+          "custody": {
+            "minDepositAmount": "5",
+            "minWithdrawAmount": "5",
+            "withdrawFee": "1",
+            "allowDeposit": true,
+            "allowWithdraw": true,
+            "estimatedDepositSeconds": 120
+          }
+        },
+        {
+          "chainName": "ARC",
+          "isNativeToken": true,
+          "custody": {
+            "minDepositAmount": "5",
+            "minWithdrawAmount": "5",
+            "withdrawFee": "1",
+            "allowDeposit": true,
+            "allowWithdraw": true,
+            "estimatedDepositSeconds": 120
+          }
+        },
+        {
+          "chainName": "BASE_ETH",
+          "isNativeToken": false,
+          "tokenAddress": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "bridge": {
+            "bridgeAddress": "0xCC7322A2f9f82251dA51584B1a89915dBc02185B",
+            "minDepositAmount": "5",
+            "minWithdrawAmount": "5",
+            "withdrawFee": "0",
+            "allowDeposit": true,
+            "allowWithdraw": true,
+            "estimatedDepositSeconds": 120
+          },
+          "custody": {
+            "minDepositAmount": "5",
+            "minWithdrawAmount": "5",
+            "withdrawFee": "1",
+            "allowDeposit": true,
+            "allowWithdraw": true,
+            "estimatedDepositSeconds": 120
+          }
+        },
+        {
+          "chainName": "BSC_BNB",
+          "isNativeToken": false,
+          "tokenAddress": "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d",
+          "custody": {
+            "minDepositAmount": "5",
+            "minWithdrawAmount": "5",
+            "withdrawFee": "1",
+            "allowDeposit": true,
+            "allowWithdraw": true,
+            "estimatedDepositSeconds": 1200
+          }
+        },
+        {
+          "chainName": "ETH",
+          "isNativeToken": false,
+          "tokenAddress": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "custody": {
+            "minDepositAmount": "5",
+            "minWithdrawAmount": "5",
+            "withdrawFee": "1",
+            "allowDeposit": true,
+            "allowWithdraw": true,
+            "estimatedDepositSeconds": 300
+          }
+        },
+        {
+          "chainName": "MATIC",
+          "isNativeToken": false,
+          "tokenAddress": "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
+          "custody": {
+            "minDepositAmount": "5",
+            "minWithdrawAmount": "2",
+            "withdrawFee": "1",
+            "allowDeposit": true,
+            "allowWithdraw": true,
+            "estimatedDepositSeconds": 120
+          }
+        },
+        {
+          "chainName": "SOL",
+          "isNativeToken": false,
+          "tokenAddress": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "custody": {
+            "minDepositAmount": "5",
+            "minWithdrawAmount": "5",
+            "withdrawFee": "1",
+            "allowDeposit": true,
+            "allowWithdraw": true,
+            "estimatedDepositSeconds": 60
+          }
+        }
+      ]
+    }
+  ],
+  "reward-meta": {
+    "contracts": {
+      "treasureBox": "0x371c4F7F68bE3e558b89cC1f0fB113851C76E750",
+      "distribute": "0x8517C546d124F57c6e9BBC714979149Cd0b54167",
+      "pfp": "0xCD30D4bCaa99E556B70A2C4bDFC4050D26E48D30"
+    },
+    "rewardToken": {
+      "asset": {
+        "address": "0xa72bd95411413ac31ddf61e462091f45f66c85f2",
+        "symbol": "vANT",
+        "decimals": 8
+      },
+      "priceUsd": "82.79",
+      "videoUrl": "https://media.example.invalid/rewards/asset-a.mp4",
+      "destination": "spot"
+    },
+    "rewardTokens": [
+      {
+        "asset": {
+          "address": "0xa72bd95411413ac31ddf61e462091f45f66c85f2",
+          "symbol": "vANT",
+          "decimals": 8
+        },
+        "priceUsd": "82.79",
+        "videoUrl": "https://media.example.invalid/rewards/asset-a.mp4",
+        "destination": "spot"
+      },
+      {
+        "asset": {
+          "address": "0xdb408227e69aa7878391285222d378aff425eefc",
+          "symbol": "vsoUSDC",
+          "decimals": 18
+        },
+        "priceUsd": "1",
+        "videoUrl": "https://media.example.invalid/rewards/asset-b.mp4",
+        "destination": "perp"
+      }
+    ],
+    "rules": {
+      "volumePerBoxU": 10000,
+      "takerWeightBps": 10000,
+      "makerWeightBps": 2000,
+      "newcomerMaxUAtBound": 10000,
+      "maxTradeBoxesPerWallet": null,
+      "milestones": [
+        {
+          "thresholdU": 10000,
+          "beneficiary": "self",
+          "level": "Common"
+        },
+        {
+          "thresholdU": 30000,
+          "beneficiary": "inviter",
+          "level": "Common"
+        },
+        {
+          "thresholdU": 200000,
+          "beneficiary": "inviter",
+          "level": "Uncommon"
+        }
+      ],
+      "rewardBands": [
+        {
+          "level": "Common",
+          "minUsd": "1.00",
+          "maxUsd": "8.00"
+        },
+        {
+          "level": "Uncommon",
+          "minUsd": "10.20",
+          "maxUsd": "215.00"
+        },
+        {
+          "level": "Rare",
+          "minUsd": "103.00",
+          "maxUsd": "1325.00"
+        },
+        {
+          "level": "SuperRare",
+          "minUsd": "415.00",
+          "maxUsd": "10000.00"
+        }
+      ],
+      "mergeSize": {
+        "Common": 10,
+        "Rare": 4,
+        "SuperRare": 0,
+        "Uncommon": 10
+      },
+      "tradeBoxLevels": [
+        "Common",
+        "Uncommon"
+      ],
+      "limits": {
+        "maxTreasureOpen": 100,
+        "maxBoxOpen": 30
+      }
+    }
+  },
+  "reward-feed": {
+    "minLevel": "Common",
+    "items": [
+      {
+        "kind": "open",
+        "tsMs": 1700000001000,
+        "wallet": "0xaaaa....aaaa",
+        "level": "Rare",
+        "tokenId": 101,
+        "rewardUsd": "125.50",
+        "reward": {
+          "asset": {
+            "address": "0x4444444444444444444444444444444444444444",
+            "symbol": "TESTUSD",
+            "decimals": 18
+          },
+          "amount": "125.500000000000000000",
+          "amountRaw": "125500000000000000000"
+        }
+      },
+      {
+        "kind": "open",
+        "tsMs": 1700000000000,
+        "wallet": "0xaaaa....aaaa",
+        "level": "Common",
+        "tokenId": 100,
+        "rewardUsd": "2.50",
+        "reward": {
+          "asset": {
+            "address": "0x4444444444444444444444444444444444444444",
+            "symbol": "TESTUSD",
+            "decimals": 18
+          },
+          "amount": "2.500000000000000000",
+          "amountRaw": "2500000000000000000"
+        },
+        "pfp": true
+      }
+    ]
+  },
+  "reward-week": {
+    "weekNo": 13,
+    "weekName": "Week 13",
+    "weekStatus": "LIVE",
+    "weekPoolPoints": 1000000,
+    "nextWeekStartTime": 1796126400,
+    "distributionTime": 1796385600
+  },
+  "reward-weights": {
+    "activity_id": 6,
+    "round": {
+      "round_id": 13,
+      "start_ts_ms": 1795521600000,
+      "end_ts_ms": 1796126400000
+    },
+    "weights": [
+      {
+        "market_type": "perps",
+        "symbol_id": 54,
+        "symbol": "NVDA-USD",
+        "coefficient": "1.2"
+      },
+      {
+        "market_type": "perps",
+        "symbol_id": 56,
+        "symbol": "GOOGL-USD",
+        "coefficient": "1.2"
+      }
+    ]
+  },
+  "spot-state": {
+    "user": "0x1111111111111111111111111111111111111111",
+    "aid": 42,
+    "uid": 41,
+    "B": [
+      {
+        "i": 0,
+        "a": "vUSDC",
+        "t": "100",
+        "l": "0"
+      }
+    ],
+    "O": null,
+    "TO": null
+  },
+  "perps-state": {
+    "user": "0x1111111111111111111111111111111111111111",
+    "aid": 42,
+    "uid": 41,
+    "av": "0",
+    "mm": "0",
+    "mmr": "0",
+    "am": "0",
+    "ami": "0",
+    "amw": "0",
+    "im": "0",
+    "cm": "0",
+    "oim": "0",
+    "ocm": "0",
+    "B": null,
+    "P": null,
+    "O": null,
+    "TO": null,
+    "S": null
+  },
+  "spot-balances": {
+    "blockTime": 1795883246609,
+    "blockHeight": 345031382,
+    "balances": [
+      {
+        "id": 0,
+        "coin": "vUSDC",
+        "total": "100",
+        "locked": "0"
+      }
+    ]
+  },
+  "perps-balances": {
+    "blockTime": 1795883247017,
+    "blockHeight": 345031389,
+    "balances": []
+  },
+  "funds": [
+    {
+      "fundId": "antb",
+      "name": "ANT Believers Index",
+      "fundType": "ssi-v2",
+      "fundStatus": "live",
+      "nav": "9.5356610836710651",
+      "asOf": "2026-11-28T19:21:58Z",
+      "share": {
+        "coin": "ANTB.ssi",
+        "address": "0x1b0c2d25f432280882ffbd7da4f5b0597ecc3139",
+        "decimals": 18
+      }
+    },
+    {
+      "fundId": "CXMT",
+      "name": "CXMT",
+      "fundType": "escrow_vault",
+      "fundStatus": "live",
+      "nav": "4.937955756657073554",
+      "aum": "18066.980495",
+      "asOf": "2026-11-27T08:45:16Z",
+      "share": {
+        "coin": "aCXMT",
+        "address": "0x9876b381a94876ea8fea56b625e15556fb450629",
+        "decimals": 18
+      }
+    }
+  ]
+}

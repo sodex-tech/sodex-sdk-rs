@@ -1,0 +1,228 @@
+[workspace]
+members = ["cli"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94.1"
+license = "MIT"
+homepage = "https://sodex.com"
+
+[workspace.dependencies]
+alloy = { version = "=2.6.1", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value", "arbitrary_precision"] }
+rust_decimal = { version = "1", features = ["serde-with-str"] }
+tokio = { version = "1", default-features = false }
+
+[package]
+name = "sodex-sdk"
+description = "Rust SDK for the SoDEX trading and ValueChain APIs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/sodex-sdk/0.1.0"
+readme = "README.md"
+keywords = ["sodex", "trading", "valuechain", "evm"]
+categories = ["api-bindings"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["http", "ws"]
+http = ["dep:reqwest", "dep:tokio", "dep:uuid"]
+ws = ["dep:futures", "dep:tokio", "dep:tokio-util", "dep:yawc"]
+evm = ["dep:reqwest", "dep:tokio", "alloy/consensus-secp256k1", "alloy/eips", "alloy/providers", "alloy/contract", "alloy/rpc-types", "alloy/json-rpc", "alloy/reqwest", "alloy/reqwest-rustls-tls"]
+
+[dependencies]
+alloy = { workspace = true, features = ["std", "serde", "sol-types", "signers"] }
+serde.workspace = true
+serde_json.workspace = true
+rust_decimal.workspace = true
+thiserror = "2"
+uuid = { version = "0.8", features = ["v4"], optional = true }
+url = "2"
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls"], optional = true }
+tokio = { workspace = true, features = ["rt", "macros", "time", "sync"], optional = true }
+tokio-util = { version = "0.7", features = ["rt"], optional = true }
+futures = { version = "0.3", optional = true }
+yawc = { version = "0.5", optional = true }
+
+[dev-dependencies]
+alloy = { workspace = true, features = ["signer-local", "signer-keystore"] }
+rpassword = "7"
+async-trait = "0.1"
+http-body-util = "0.1"
+tokio = { workspace = true, features = ["macros", "net", "rt", "time", "test-util"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+
+[[example]]
+name = "approve_builder_fee"
+path = "examples/builder/approve_builder_fee.rs"
+required-features = ["http"]
+
+[[example]]
+name = "builder_stats"
+path = "examples/builder/builder_stats.rs"
+required-features = ["http"]
+
+[[example]]
+name = "order_with_builder"
+path = "examples/builder/order_with_builder.rs"
+required-features = ["http"]
+
+[[example]]
+name = "balances"
+path = "examples/evm/balances.rs"
+required-features = ["evm"]
+
+[[example]]
+name = "deposit_to_trading"
+path = "examples/evm/deposit_to_trading.rs"
+required-features = ["http", "evm"]
+
+[[example]]
+name = "send_and_receipt"
+path = "examples/evm/send_and_receipt.rs"
+required-features = ["evm"]
+
+[[example]]
+name = "mirror_status"
+path = "examples/products/mirror_status.rs"
+required-features = ["http"]
+
+[[example]]
+name = "vault_preview"
+path = "examples/products/vault_preview.rs"
+required-features = ["http", "evm"]
+
+[[example]]
+name = "account_events"
+path = "examples/streams/account_events.rs"
+required-features = ["http", "ws"]
+
+[[example]]
+name = "l4_book"
+path = "examples/streams/l4_book.rs"
+required-features = ["ws"]
+
+[[example]]
+name = "subscribe"
+path = "examples/streams/subscribe.rs"
+required-features = ["ws"]
+
+[[example]]
+name = "account"
+path = "examples/trading/account.rs"
+required-features = ["http"]
+
+[[example]]
+name = "api_key_lifecycle"
+path = "examples/trading/api_key_lifecycle.rs"
+required-features = ["http"]
+
+[[example]]
+name = "batch_orders"
+path = "examples/trading/batch_orders.rs"
+required-features = ["http"]
+
+[[example]]
+name = "batch_prepare"
+path = "examples/trading/batch_prepare.rs"
+
+[[example]]
+name = "book"
+path = "examples/trading/book.rs"
+required-features = ["http"]
+
+[[example]]
+name = "markets"
+path = "examples/trading/markets.rs"
+required-features = ["http"]
+
+[[example]]
+name = "order_lifecycle"
+path = "examples/trading/order_lifecycle.rs"
+required-features = ["http"]
+
+[[example]]
+name = "sign_order"
+path = "examples/trading/sign_order.rs"
+
+[[example]]
+name = "transfer"
+path = "examples/trading/transfer.rs"
+required-features = ["http", "evm"]
+
+[[example]]
+name = "reconcile_builder_fees"
+path = "examples/builder/reconcile_builder_fees.rs"
+required-features = ["http"]
+
+[[example]]
+name = "wealth_builder_preview"
+path = "examples/builder/wealth_builder_preview.rs"
+required-features = ["http", "evm"]
+
+[[example]]
+name = "order_precision"
+path = "examples/trading/order_precision.rs"
+required-features = ["http"]
+
+[[example]]
+name = "market_order"
+path = "examples/trading/market_order.rs"
+required-features = ["http"]
+
+[[example]]
+name = "schedule_cancel"
+path = "examples/trading/schedule_cancel.rs"
+required-features = ["http"]
+
+[[example]]
+name = "perps_bracket"
+path = "examples/trading/perps_bracket.rs"
+required-features = ["http"]
+
+[[example]]
+name = "twap_lifecycle"
+path = "examples/trading/twap_lifecycle.rs"
+required-features = ["http"]
+
+[[example]]
+name = "dca_lifecycle"
+path = "examples/trading/dca_lifecycle.rs"
+required-features = ["http"]
+
+[[example]]
+name = "perps_risk"
+path = "examples/trading/perps_risk.rs"
+required-features = ["http"]
+
+[[example]]
+name = "error_handling"
+path = "examples/trading/error_handling.rs"
+
+[[example]]
+name = "vault_portfolio"
+path = "examples/products/vault_portfolio.rs"
+required-features = ["http"]
+
+[[example]]
+name = "candles"
+path = "examples/streams/candles.rs"
+required-features = ["http", "ws"]
+
+[[example]]
+name = "buy_and_transfer"
+path = "examples/trading/buy_and_transfer.rs"
+required-features = ["http", "evm"]
+
+[[example]]
+name = "passive_quote"
+path = "examples/strategies/passive_quote.rs"

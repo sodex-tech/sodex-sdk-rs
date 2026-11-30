@@ -1,0 +1,116 @@
+{
+  "source": "Testnet exchange action signing vectors",
+  "market": "perps",
+  "network": "testnet",
+  "nonce": 12345,
+  "cases": [
+    {
+      "action": "newOrder",
+      "params": {
+        "accountID": 42,
+        "symbolID": 1,
+        "orders": [
+          {
+            "clOrdID": "builder-one",
+            "modifier": 1,
+            "side": 1,
+            "type": 2,
+            "timeInForce": 3,
+            "quantity": "0.001",
+            "reduceOnly": false,
+            "positionSide": 1
+          }
+        ],
+        "builder": {
+          "id": 456,
+          "fee": 10
+        }
+      },
+      "payload_hash": "0x2a11c9f3b4b05b78a03820cf9e6287e4bd29aaac442b7bf88051f4fde2a66d67",
+      "digest": "0x3beaadf3747d944bf6e7a9404e20d340d42953f895defb1d48e00e6a96de6158"
+    },
+    {
+      "action": "updateMargin",
+      "params": {
+        "accountID": 5,
+        "symbolID": 1,
+        "amount": "10"
+      },
+      "payload_hash": "0x2f0d600b9fbc90defeab16aedb2922ec7ea6ce627fec36fdeae8fb796b643971",
+      "digest": "0xd5f9df2ddb774744e6a86280850aa552e8fe9dba5e114cce1f7a7689bf8835d4"
+    },
+    {
+      "action": "updateCollateral",
+      "params": {
+        "accountID": 5,
+        "coinID": 1,
+        "amount": "-20.15"
+      },
+      "payload_hash": "0xb853ea5d918bd840839c49d8cf9e85f2daa64720b4adbbbed92c150c7c3051f4",
+      "digest": "0x98edbf7d569c6ceea8f64a89a8317e17485d2cd3eefbb71193259490a3808409"
+    },
+    {
+      "action": "replaceOrder",
+      "params": {
+        "accountID": 5,
+        "orders": [
+          {
+            "symbolID": 1,
+            "clOrdID": "amend",
+            "origOrderID": 3,
+            "price": "8.1",
+            "quantity": "2"
+          }
+        ]
+      },
+      "payload_hash": "0xddaa1f0331e14cd708f9e1d2502c2334b6d431d537f585f4e6eb664e54a3d5b9",
+      "digest": "0x6bcdcc87354876a9104c9665126cecf2282e0b4b798340594928a382b0cd9be0"
+    },
+    {
+      "action": "modifyOrder",
+      "params": {
+        "accountID": 5,
+        "symbolID": 1,
+        "orderID": 3,
+        "price": "8.1",
+        "quantity": "2",
+        "stopPrice": "9.15"
+      },
+      "payload_hash": "0x525965f745b9bcc42460f099b33f8c8fe2acb839d279607516a8e84b9d067244",
+      "digest": "0xb14f06c7496527d49e001e01083a9956906f2797540dfd973ccca9ed5b8e1cfe"
+    },
+    {
+      "action": "newTwapOrder",
+      "params": {
+        "accountID": 5,
+        "symbolID": 1,
+        "side": 1,
+        "quantity": "0.125",
+        "minutes": 5,
+        "randomize": false,
+        "reduceOnly": false
+      },
+      "payload_hash": "0x51c767d32d74be972ef7366bd6f0158f6c1511b4600237d9f64a6acf02be15bd",
+      "digest": "0x43980e7eff011390dd559d9d32f8ce5a6456727a4f1ba9a10ec145097a293045"
+    },
+    {
+      "action": "newDcaOrder",
+      "params": {
+        "accountID": 5,
+        "symbolID": 1,
+        "side": 1,
+        "amount": "10",
+        "schedule": {
+          "kind": "daily",
+          "hour": 5
+        },
+        "minPrice": "8.1",
+        "maxPrice": "12",
+        "randomize": false,
+        "immediate": true
+      },
+      "payload_hash": "0x2bebfd2264f5c59a6c20887a992d039d16b9ffc655a2fca521d8b4ce7c3eb159",
+      "digest": "0xd68135c04a12551f15f1d6b21c0df00191e7e46ed1701418a3d96353c6c09e9f"
+    }
+  ]
+}

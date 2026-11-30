@@ -1,0 +1,329 @@
+{
+  "boxes": {
+    "boxes": [],
+    "byLevel": [
+      {
+        "canMergeNow": false,
+        "count": 0,
+        "level": "Common",
+        "mergeSize": 10,
+        "mergesAvailable": 0
+      },
+      {
+        "canMergeNow": false,
+        "count": 0,
+        "level": "Uncommon",
+        "mergeSize": 10,
+        "mergesAvailable": 0
+      },
+      {
+        "canMergeNow": false,
+        "count": 0,
+        "level": "Rare",
+        "mergeSize": 4,
+        "mergesAvailable": 0
+      },
+      {
+        "canMergeNow": false,
+        "count": 0,
+        "level": "SuperRare",
+        "mergeSize": 0,
+        "mergesAvailable": 0
+      }
+    ],
+    "maxPerOpen": 30,
+    "total": 0
+  },
+  "config": {
+    "chainId": 286623,
+    "contracts": {
+      "Cybereator": "0x0101010101010101010101010101010101010101",
+      "CybereatorOpener": "0x0202020202020202020202020202020202020202",
+      "SoDEXTreasureBox": "0x0303030303030303030303030303030303030303"
+    },
+    "demo": false,
+    "fees": {
+      "maxFeePerGas": "20000000",
+      "maxPriorityFeePerGas": "10000000"
+    },
+    "rpc": "https://rpc.example.invalid"
+  },
+  "draw": {
+    "boxes": 0,
+    "byLevel": [],
+    "deadlineMs": 1700000000000,
+    "entries": [],
+    "round": 2,
+    "status": "distributed",
+    "tickets": 0,
+    "total": 0,
+    "wins": 0
+  },
+  "history": {
+    "items": [],
+    "total": 0,
+    "totalRewardByAsset": [],
+    "totalRewardUsd": "0.00"
+  },
+  "jobs": {
+    "jobs": []
+  },
+  "ledger": {
+    "items": [],
+    "total": 0
+  },
+  "pfps": {
+    "pfps": [],
+    "total": 0,
+    "won": []
+  },
+  "points": {
+    "currentTier": "IRON",
+    "distributionTime": 1700000000,
+    "nextTier": "BRONZE",
+    "nextTierPoints": 10,
+    "rank": 0,
+    "referralPoints": 0,
+    "totalPoints": 0,
+    "totalUser": 100,
+    "walletAddress": "0x1111111111111111111111111111111111111111",
+    "weekPoolPoints": 1000
+  },
+  "profile": {
+    "id": 42,
+    "image": "https://assets.example.invalid/42.png",
+    "metadata": {
+      "attributes": [
+        {
+          "trait_type": "Race",
+          "value": "Male"
+        },
+        {
+          "trait_type": "Background",
+          "value": "Sample Background"
+        },
+        {
+          "trait_type": "Backdrop",
+          "value": "None"
+        },
+        {
+          "trait_type": "Body",
+          "value": "Sample Body"
+        },
+        {
+          "trait_type": "Face",
+          "value": "Sample Face"
+        },
+        {
+          "trait_type": "Hair",
+          "value": "Sample Hair"
+        },
+        {
+          "trait_type": "Clothes",
+          "value": "Sample Clothes"
+        },
+        {
+          "trait_type": "Drink",
+          "value": "Sample Drink"
+        },
+        {
+          "trait_type": "Effect",
+          "value": "Sample Effect"
+        }
+      ],
+      "description": "Synthetic profile for response decoding.",
+      "dna": "0x12121212121212121212121212121212121212",
+      "external_url": "https://example.invalid/gallery/42",
+      "image": "https://assets.example.invalid/42.png",
+      "name": "Sample #42",
+      "open_block": 100,
+      "open_index": 2,
+      "rules_cid": "bafybeihrnuc6y2zjesgsyynnwhusmp3y4t33vtq3svibjiwrpbzm7zagju",
+      "rules_version": "0123456789ab",
+      "seed": "0xabababababababababababababababababababababababababababababababab"
+    },
+    "onchainSeed": "0xabababababababababababababababababababababababababababababababab",
+    "openBlock": 100,
+    "openIndex": 2,
+    "rarity": {
+      "background": "#112233",
+      "class": "Common",
+      "classProbability": 0.5,
+      "layers": [
+        {
+          "hex": "#112233",
+          "id": "Sample_Background_001",
+          "misprint": false,
+          "name": "Sample Background",
+          "probability": 0.01,
+          "thumb": null,
+          "tier": "Common",
+          "trait": "Background"
+        },
+        {
+          "id": null,
+          "name": "None",
+          "probability": 0.85,
+          "tier": "None",
+          "trait": "Backdrop"
+        },
+        {
+          "id": "Sample_Effect_001",
+          "misprint": true,
+          "name": "Sample Effect",
+          "probability": 0.03,
+          "thumb": null,
+          "tier": "Common",
+          "trait": "Effect"
+        },
+        {
+          "id": "Sample_Body_001",
+          "misprint": false,
+          "name": "Sample Body",
+          "probability": 0.04,
+          "thumb": "https://assets.example.invalid/layers/4.webp",
+          "tier": "Common",
+          "trait": "Body"
+        },
+        {
+          "id": "Sample_Face_001",
+          "misprint": false,
+          "name": "Sample Face",
+          "probability": 0.05,
+          "thumb": "https://assets.example.invalid/layers/5.webp",
+          "tier": "Common",
+          "trait": "Face"
+        },
+        {
+          "id": "Sample_Hair_001",
+          "misprint": false,
+          "name": "Sample Hair",
+          "probability": 0.06,
+          "thumb": "https://assets.example.invalid/layers/6.webp",
+          "tier": "Common",
+          "trait": "Hair"
+        },
+        {
+          "id": "Sample_Clothes_001",
+          "misprint": false,
+          "name": "Sample Clothes",
+          "probability": 0.07,
+          "thumb": "https://assets.example.invalid/layers/7.webp",
+          "tier": "Common",
+          "trait": "Clothes"
+        },
+        {
+          "id": "Sample_Drink_001",
+          "misprint": false,
+          "name": "Sample Drink",
+          "probability": 0.08,
+          "thumb": "https://assets.example.invalid/layers/8.webp",
+          "tier": "Common",
+          "trait": "Drink"
+        }
+      ],
+      "race": "Male",
+      "raceProbability": 0.25,
+      "sub": "",
+      "traits": {
+        "Background": "Sample Background",
+        "Body": "Sample Body",
+        "Clothes": "Sample Clothes",
+        "Drink": "Sample Drink",
+        "Effect": "Sample Effect",
+        "Face": "Sample Face",
+        "Hair": "Sample Hair"
+      },
+      "type": "standard"
+    },
+    "render": {
+      "bytes": 4096,
+      "ms": 24,
+      "pixelsSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "status": "done"
+    },
+    "seed": "0xabababababababababababababababababababababababababababababababab",
+    "stage": "revealed",
+    "thumb": "https://assets.example.invalid/42.webp"
+  },
+  "treasures": {
+    "bySource": {},
+    "lifetime": {
+      "bySource": {},
+      "granted": 0,
+      "opened": 0
+    },
+    "maxPerOpen": 100,
+    "total": 0
+  },
+  "weeks": [
+    {
+      "accountValue": null,
+      "distributionTime": 1699654400,
+      "futuresVolume": 0,
+      "futuresVolumeWeightDetails": [],
+      "isLive": false,
+      "oi": null,
+      "points": 0,
+      "pointsStatus": "CONFIRMED",
+      "rank": 0,
+      "rankPercentile": "",
+      "referralPoints": 0,
+      "spotVolume": 0,
+      "status": "COMPLETED",
+      "teamWeekVolume": 0,
+      "teamWindowVolume": 0,
+      "totalBonusPct": null,
+      "totalUser": 0,
+      "vaultHolding": null,
+      "wealthTvl": 0,
+      "weekEndTime": 1699395199,
+      "weekName": "Week 1",
+      "weekNo": 1,
+      "weekStartTime": 1698790400
+    },
+    {
+      "accountValue": null,
+      "distributionTime": 1700259200,
+      "futuresVolume": 0,
+      "futuresVolumeWeightDetails": [],
+      "isLive": false,
+      "oi": null,
+      "points": 0,
+      "pointsStatus": "CONFIRMED",
+      "rank": 0,
+      "rankPercentile": "",
+      "referralPoints": 0,
+      "spotVolume": 0,
+      "status": "COMPLETED",
+      "teamWeekVolume": 0,
+      "teamWindowVolume": 0,
+      "totalBonusPct": null,
+      "totalUser": 0,
+      "vaultHolding": null,
+      "wealthTvl": 0,
+      "weekEndTime": 1699999999,
+      "weekName": "Week 2",
+      "weekNo": 2,
+      "weekStartTime": 1699395200
+    }
+  ],
+  "sign-open": {
+    "chainId": "286623",
+    "deadline": 1700003600,
+    "domainName": "SoDEXTreasureBox",
+    "domainVersion": "1",
+    "nonce": "2",
+    "primaryType": "RequestOpen",
+    "verifyingContract": "0x0303030303030303030303030303030303030303"
+  },
+  "sign-merge": {
+    "chainId": "286623",
+    "deadline": 1700003600,
+    "domainName": "SoDEXTreasureBox",
+    "domainVersion": "1",
+    "nonce": "2",
+    "primaryType": "RequestMerge",
+    "verifyingContract": "0x0303030303030303030303030303030303030303"
+  }
+}

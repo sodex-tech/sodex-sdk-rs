@@ -1,0 +1,6 @@
+{
+  "success": {"ok":true,"data":{"network":"testnet","chain_id":138565}},
+  "failure": {"ok":false,"error":{"kind":"invalid_input","message":"invalid endpoint URL"}},
+  "batch_partial_failure": {"ok":true,"data":{"status":"partial","items":[{"status":"accepted","reference":"101"},{"status":"rejected","error":{"kind":"business_rejected","message":"order rejected"}}]}},
+  "stream_state": {"type":"disconnected","reason":"connection closed"}
+}
