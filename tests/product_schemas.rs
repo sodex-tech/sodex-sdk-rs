@@ -3,7 +3,7 @@
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sodex_sdk::{
-    B256,
+    Address, B256, Decimal,
     relayer::{TransactionState, TransactionStatus},
     rewards::types::*,
 };
@@ -18,19 +18,46 @@ fn rewards_models_decode_authenticated_and_public_response_shapes() {
     let fixtures: Value =
         serde_json::from_str(include_str!("fixtures/rewards-schema.json")).unwrap();
     let get = |key: &str| fixtures[key].clone();
-    read::<Treasures>(get("treasures"));
-    read::<BoxInventory>(get("boxes"));
-    read::<LotteryJobs>(get("jobs"));
-    read::<DrawEntries>(get("draw"));
-    read::<LotteryLedger>(get("ledger"));
-    read::<LotteryHistory>(get("history"));
-    read::<PfpInventory>(get("pfps"));
+    assert_eq!(read::<Treasures>(get("treasures")).max_per_open, 100);
+    let boxes = read::<BoxInventory>(get("boxes"));
+    assert_eq!(boxes.max_per_open, 30);
+    assert_eq!(boxes.by_level[2].level, "Rare");
+    assert_eq!(boxes.by_level[2].merge_size, 4);
+    let jobs = read::<LotteryJobs>(get("jobs"));
+    assert_eq!(jobs.jobs[0].job_id, 17);
+    assert_eq!(jobs.jobs[0].status, "pending");
+    let draw = read::<DrawEntries>(get("draw"));
+    assert_eq!(draw.round, 2);
+    assert_eq!(draw.status, "distributed");
+    assert_eq!(draw.wins, Some(0));
+    let ledger = read::<LotteryLedger>(get("ledger"));
+    assert_eq!(ledger.items[0].ts_ms, 1_700_000_000_123);
+    assert_eq!(ledger.items[0].reward_usd, Some(Decimal::new(125, 2)));
+    let history = read::<LotteryHistory>(get("history"));
+    assert_eq!(history.total_reward_usd, Decimal::new(125, 2));
+    assert_eq!(history.total_reward_by_asset[0].asset.symbol, "DEMO");
+    assert_eq!(history.items[0].pfp_token_id, Some(42));
+    let inventory = read::<PfpInventory>(get("pfps"));
+    assert_eq!(inventory.pfps[0].profile_token_id, 42);
+    assert_eq!(inventory.won[0].from_box_token_id, 73);
+
     let summary = read::<PointsSummary>(get("points"));
+    assert_eq!(summary.current_tier, "IRON");
+    assert_eq!(summary.next_tier.as_deref(), Some("BRONZE"));
     assert!(summary.base_points.is_none() && summary.boost_points.is_none());
-    read::<Vec<PointsWeekPerformance>>(get("weeks"));
-    read::<CybereatorConfig>(get("config"));
+    let weeks = read::<Vec<PointsWeekPerformance>>(get("weeks"));
+    assert_eq!(weeks.len(), 2);
+    assert_eq!(weeks[1].week_no, 2);
+    assert_eq!(weeks[1].points_status, "CONFIRMED");
+
+    let config = read::<CybereatorConfig>(get("config"));
+    assert_eq!(config.chain_id, 286623);
+    assert_eq!(config.contracts.opener, Address::repeat_byte(2));
     let profile = read::<CybereatorProfile>(get("profile"));
-    assert!(!profile.metadata.unwrap().attributes.is_empty());
+    assert_eq!(profile.id, 42);
+    let metadata = profile.metadata.unwrap();
+    assert_eq!(metadata.attributes[1].trait_type, "Background");
+    assert_eq!(metadata.attributes[1].value, "Sample Background");
     assert_eq!(
         read::<BoxSignParams>(get("sign-open")).primary_type,
         "RequestOpen"
@@ -93,4 +120,11 @@ fn relayer_status_codes_and_replacement_hash_forms_decode() {
     assert_eq!(decode(json!(next)).replaced_by_hash, Some(next));
     assert_eq!(decode(json!("")).replaced_by_hash, None);
     assert!(serde_json::from_value::<TransactionStatus>(json!({"hash":hash,"status":"TxStatusReplaced","status_code":2,"replaced_by_hash":"invalid"})).is_err());
+}
+
+#[test]
+fn wealth_asset_accepts_a_null_website_list() {
+    let info: sodex_sdk::wealth::types::WealthAssetBaseInfo =
+        read(json!({"fullName":"Example","intro":"","websiteInfoList":null}));
+    assert!(info.website_info_list.is_empty());
 }

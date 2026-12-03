@@ -1,0 +1,13 @@
+[advisories]
+version = 2
+unmaintained = "all"
+yanked = "deny"
+ignore = [
+    # alloy-core -> alloy-primitives 1.7.3 -> ruint 1.21.1 -> optional ark-ff 0.3.0/0.4.2 -> derivative 2.2.0.
+    # https://github.com/mcarton/rust-derivative/issues/117
+    { id = "RUSTSEC-2024-0388", reason = "The locked ark-ff 0.3 and 0.4 integrations still require derivative." },
+    # paste 1.0.15 has three sets of locked consumers: alloy-primitives 1.7.3,
+    # syn-solidity 1.7.3 (via alloy-sol-macro-input/expander), and ruint's optional ark-ff 0.3.0/0.4.2/0.5.0.
+    # https://github.com/dtolnay/paste
+    { id = "RUSTSEC-2024-0436", reason = "Alloy's primitives and Solidity macros still require paste. Revisit when upgrading Alloy." },
+]

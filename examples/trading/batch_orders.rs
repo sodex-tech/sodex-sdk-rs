@@ -22,9 +22,9 @@ async fn main() -> common::Result {
     let symbol: String = arg(&mut args, "symbol")?;
     let owner: Address = arg(&mut args, "owner")?;
     let account = arg(&mut args, "account ID")?;
-    let first = arg(&mut args, "first price")?;
-    let second = arg(&mut args, "second price")?;
-    let quantity = arg(&mut args, "quantity per order")?;
+    let first = common::decimal_arg(&mut args, "first price")?;
+    let second = common::decimal_arg(&mut args, "second price")?;
+    let quantity = common::decimal_arg(&mut args, "quantity per order")?;
     let options = common::WriteOptions::parse(args)?;
     let client = TradingClient::testnet()?;
     let instrument = client.instrument(market, &symbol).await?;

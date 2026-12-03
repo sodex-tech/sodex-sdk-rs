@@ -1,4 +1,4 @@
-use super::{perps, prepare};
+use super::{perps, prepare, validate_wire_decimal};
 
 use crate::trading::actions::orders::validation::{invalid, validate_account};
 use crate::trading::actions::{kind::ActionKind, prepared::PreparedAction};
@@ -25,6 +25,7 @@ pub struct Margin {
     #[serde(rename = "symbolID")]
     pub symbol_id: u64,
     #[serde(serialize_with = "crate::trading::actions::decimal")]
+    #[serde(deserialize_with = "crate::trading::actions::exact_decimal")]
     pub amount: Decimal,
 }
 
@@ -36,6 +37,7 @@ pub struct Collateral {
     #[serde(rename = "coinID")]
     pub coin_id: u64,
     #[serde(serialize_with = "crate::trading::actions::decimal")]
+    #[serde(deserialize_with = "crate::trading::actions::exact_decimal")]
     pub amount: Decimal,
 }
 
@@ -57,7 +59,6 @@ pub(in crate::trading::actions) fn leverage(
         ActionKind::UpdateLeverage,
         body.account_id,
         body,
-        None,
     )
 }
 
@@ -68,6 +69,7 @@ pub(in crate::trading::actions) fn margin(
 ) -> Result<PreparedAction> {
     perps(market)?;
     validate_account(body.symbol_id)?;
+    validate_wire_decimal(body.amount, "amount")?;
     if body.amount.is_zero() {
         return Err(invalid("margin adjustment must be nonzero"));
     }
@@ -77,7 +79,6 @@ pub(in crate::trading::actions) fn margin(
         ActionKind::UpdateMargin,
         body.account_id,
         body,
-        None,
     )
 }
 
@@ -87,12 +88,16 @@ pub(in crate::trading::actions) fn collateral(
     market: Market,
 ) -> Result<PreparedAction> {
     perps(market)?;
+    if body.coin_id == 0 {
+        return Err(invalid("collateral coinID must be positive"));
+    }
     if network != Network::Testnet {
         return Err(crate::Error::new(
             crate::ErrorKind::UnsupportedNetwork,
             "collateral adjustment is only documented on testnet",
         ));
     }
+    validate_wire_decimal(body.amount, "amount")?;
     if body.amount.is_zero() {
         return Err(invalid("collateral adjustment must be nonzero"));
     }
@@ -102,6 +107,5 @@ pub(in crate::trading::actions) fn collateral(
         ActionKind::UpdateCollateral,
         body.account_id,
         body,
-        None,
     )
 }

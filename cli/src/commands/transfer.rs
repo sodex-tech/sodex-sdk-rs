@@ -9,7 +9,7 @@ use clap::{Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use sodex_sdk::{
     Address, Decimal, Market, NetworkConfig, Result, U256,
-    evm::{EvmClient, trading_deposit},
+    evm::{EvmClient, FeeCaps, trading_deposit},
     trading::{
         TradingClient,
         transfer::{Transfer as TradingTransfer, TransferRoute},
@@ -42,7 +42,7 @@ pub enum Transfer {
         account_id: u64,
         #[arg(long)]
         coin_id: u64,
-        #[arg(long)]
+        #[arg(long, value_parser = super::parse_strict_decimal)]
         amount: Decimal,
         #[command(flatten)]
         auth: Write,
@@ -59,6 +59,15 @@ pub enum Transfer {
         /// Amount in base units of the token.
         #[arg(long)]
         raw_amount: U256,
+        /// Maximum EIP-1559 fee in wei per gas.
+        #[arg(long)]
+        max_fee_per_gas: Option<u128>,
+        /// Maximum priority fee in wei per gas.
+        #[arg(long)]
+        max_priority_fee_per_gas: Option<u128>,
+        /// Maximum gas cost in wei, excluding the deposit amount.
+        #[arg(long)]
+        max_total_fee: Option<u128>,
         #[arg(long)]
         dry_run: bool,
         /// Foundry keystore name or encrypted wallet file path.
@@ -104,6 +113,9 @@ pub async fn transfer(config: NetworkConfig, command: Transfer) -> Result<Value>
             from,
             token,
             raw_amount,
+            max_fee_per_gas,
+            max_priority_fee_per_gas,
+            max_total_fee,
             dry_run,
             keystore,
         } => {
@@ -111,10 +123,15 @@ pub async fn transfer(config: NetworkConfig, command: Transfer) -> Result<Value>
                 Destination::Spot => Market::Spot,
                 Destination::Perps => Market::Perps,
             };
+            let caps = FeeCaps {
+                max_fee_per_gas,
+                max_priority_fee_per_gas,
+                max_total_fee,
+            };
             let call = trading_deposit(from, token, raw_amount, market)?;
             if dry_run {
                 json!({"status":"preview","network":config.network(),"source":"evm","destination":market,
-                    "asset":token,"raw_amount":raw_amount.to_string(),"call":call})
+                    "asset":token,"raw_amount":raw_amount.to_string(),"call":call,"fee_caps":caps})
             } else {
                 let signer = wallet::load(
                     keystore
@@ -125,9 +142,9 @@ pub async fn transfer(config: NetworkConfig, command: Transfer) -> Result<Value>
                     return Err(invalid("sender does not match the keystore"));
                 }
                 let tx_hash = EvmClient::new(config)?
-                    .send_call(&call, EthereumWallet::from(signer))
+                    .send_call_with_caps(EthereumWallet::from(signer), from, &call, caps)
                     .await?;
-                json!({"status":"submitted","tx_hash":tx_hash,"destination":market})
+                json!({"status":"submitted","tx_hash":tx_hash,"destination":market,"fee_caps":caps})
             }
         }
     })

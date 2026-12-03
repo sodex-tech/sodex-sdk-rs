@@ -1,0 +1,23 @@
+{
+  "code": 0,
+  "data": [
+    {
+      "id": 1,
+      "name": "BTC-USD",
+      "displayName": "BTC-USD",
+      "baseCoin": "BTC",
+      "quoteCoin": "vUSDC",
+      "tickSize": "1",
+      "stepSize": "0.00001",
+      "minPrice": "1",
+      "maxPrice": "0",
+      "minQuantity": "0.00001",
+      "maxQuantity": "1000",
+      "marketMinQuantity": "0.00001",
+      "marketMaxQuantity": "1000",
+      "minNotional": "10",
+      "maxNotional": "4000000",
+      "status": "TRADING"
+    }
+  ]
+}

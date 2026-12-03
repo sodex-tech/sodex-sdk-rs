@@ -288,7 +288,9 @@ pub struct OrderBook {
     pub block_height: u64,
     #[serde(rename = "updateID")]
     pub update_id: u64,
+    #[serde(default, deserialize_with = "crate::serde_helpers::vec_or_null")]
     pub bids: Vec<(Decimal, Decimal)>,
+    #[serde(default, deserialize_with = "crate::serde_helpers::vec_or_null")]
     pub asks: Vec<(Decimal, Decimal)>,
 }
 

@@ -66,26 +66,59 @@ impl RewardsClient {
         let body = json!({"address":owner,"type":"sign_in"});
         let request = self.0.post(&["api", "v1", "auth", "nonce"], &body)?;
         let result = self.reward_data(request, None).await?;
-        result["message"]
-            .as_str()
-            .filter(|text| !text.is_empty())
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                Error::new(
-                    ErrorKind::DecodeFailed,
-                    "wallet challenge is missing message",
-                )
-            })
+        let message = result["message"].as_str().ok_or_else(|| {
+            Error::new(
+                ErrorKind::DecodeFailed,
+                "wallet challenge is missing message",
+            )
+        })?;
+        if !valid_challenge(message) {
+            return Err(Error::new(
+                ErrorKind::DecodeFailed,
+                "invalid wallet challenge message",
+            ));
+        }
+        Ok(message.to_owned())
     }
 
     pub async fn sign_in(&self, signer: &(impl Signer + Sync)) -> Result<String> {
+        self.sign_in_with_review(signer, |_| Ok(())).await
+    }
+
+    /// Review the exact challenge bytes before requesting a wallet signature.
+    pub async fn sign_in_with_review<F>(
+        &self,
+        signer: &(impl Signer + Sync),
+        review: F,
+    ) -> Result<String>
+    where
+        F: FnOnce(&str) -> Result<()>,
+    {
         let address = signer.address();
         let message = self.challenge(address).await?;
+        review(&message)?;
         let signature = signer
             .sign_message(message.as_bytes())
             .await
             .map_err(|_| Error::new(ErrorKind::SigningFailed, "cannot sign wallet challenge"))?;
-        let body = json!({"address":address,"type":"sign_in","message":message,"signature":signature.to_string(),"autoSign":false});
+        self.verify_challenge(address, &message, &signature.to_string())
+            .await
+    }
+
+    /// Exchange an externally signed wallet challenge for an access token.
+    pub async fn verify_challenge(
+        &self,
+        address: Address,
+        message: &str,
+        signature: &str,
+    ) -> Result<String> {
+        if !valid_challenge(message) {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "invalid wallet challenge message",
+            ));
+        }
+        let body = json!({"address":address,"type":"sign_in","message":message,"signature":signature,"autoSign":false});
         let request = self.0.post(&["api", "v1", "auth", "verify"], &body)?;
         let result = self.reward_data(request, None).await?;
         result["accessToken"]
@@ -302,9 +335,12 @@ impl RewardsClient {
         request: reqwest::RequestBuilder,
         reference: Option<&str>,
     ) -> Result<Value> {
-        let response = self.0.envelope(request, reference).await?;
+        let mut response = self.0.envelope(request, reference).await?;
         match response["code"].as_i64() {
-            Some(0) => Ok(response.get("data").cloned().unwrap_or(Value::Null)),
+            Some(0) => Ok(response
+                .get_mut("data")
+                .map(Value::take)
+                .unwrap_or(Value::Null)),
             Some(code) => {
                 let message = response["msg"]
                     .as_str()
@@ -332,6 +368,14 @@ impl RewardsClient {
     }
 }
 
+fn valid_challenge(message: &str) -> bool {
+    message.len() <= 8192
+        && !message.trim().is_empty()
+        && !message
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+}
+
 fn lottery_reference(action: RewardAction, body: &Value) -> String {
     format!(
         "local:{}",
@@ -346,4 +390,23 @@ fn require_token(token: Option<&str>) -> Result<&str> {
             "Rewards wallet access token is required",
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_challenge;
+    #[test]
+    fn challenge_hygiene_preserves_whitespace_and_limits_bytes() {
+        assert!(valid_challenge("sign\r\n\tmessage "));
+        assert!(valid_challenge(&"é".repeat(4096)));
+        for invalid in [
+            "",
+            "   ",
+            "sign\0message",
+            "sign\u{1b}message",
+            &"é".repeat(4097),
+        ] {
+            assert!(!valid_challenge(invalid));
+        }
+    }
 }

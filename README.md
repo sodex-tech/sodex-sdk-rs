@@ -94,7 +94,7 @@ async fn place_bid(
 
 For perpetual stop and bracket orders, use `StopOrder::market` or `StopOrder::limit`. Set a bracket's Builder on the entry order with `.with_builder(...)`. Independent stops can use `place_stop_order_with_builder`. See the [bracket lifecycle](examples/trading/perps_bracket.rs).
 
-Named order lookups resolve symbols case-insensitively through the market catalog and send the canonical name. A name absent from the catalog returns an input error. A lookup using a previously resolved handle may receive a Gateway rejection after delisting. Only successful open-order and bounded history reads can yield `OrderLookup::Unconfirmed`.
+High-level `Trader` order lookups and CLI order commands resolve symbols case-insensitively through the market catalog and send the canonical name. Low-level raw `TradingClient` lookups pass the supplied symbol as given. A name absent from the catalog returns an input error. A lookup using a previously resolved handle may receive a Gateway rejection after delisting. Only successful open-order and bounded history reads can yield `OrderLookup::Unconfirmed`.
 
 The first named lookup loads the market catalog. Clones share that catalog. Use `client.refresh_instruments(market)` after a listing or rules change, then resolve a fresh handle. A handle returned by `perps.instrument(symbol)` or `client.instrument(market, symbol)` keeps its original rules and can be passed by reference to repeated operations. Use `order.prepare(account_id, &instrument)` for a signer-free preview. See the [order lifecycle](examples/trading/order_lifecycle.rs), [batch orders](examples/trading/batch_orders.rs), and [delegated trading](examples/trading/api_key_lifecycle.rs) examples.
 

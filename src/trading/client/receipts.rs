@@ -49,13 +49,15 @@ pub(super) fn decode_submission(
                 let entries = data
                     .as_array()
                     .ok_or_else(|| unknown("batch result is not an array"))?;
-                items = batch_items(
-                    references,
-                    action.kind() == ActionKind::CancelOrder,
-                    entries,
-                    action,
-                );
-            } else if action.kind() == ActionKind::ReplaceOrder {
+                if matches!(action.kind(), ActionKind::CancelOrder)
+                    && references.len() == 1
+                    && let [entry] = entries.as_slice()
+                    && entry["code"].as_i64() == Some(0)
+                {
+                    check_order_item(entry, &references[0], action, 0)?;
+                }
+                items = batch_items(references, entries, action);
+            } else if matches!(action.kind(), ActionKind::ReplaceOrder) {
                 return Err(unknown("missing replacement order references"));
             } else {
                 let item = data
@@ -63,22 +65,20 @@ pub(super) fn decode_submission(
                     .filter(|items| items.len() == 1)
                     .and_then(|items| items.first())
                     .ok_or_else(|| unknown("gateway did not return a single order result"))?;
-                if action.kind() != ActionKind::CancelOrder {
-                    let expected = if action.kind() == ActionKind::BatchCancelOrder {
+                if !matches!(action.kind(), ActionKind::CancelOrder) {
+                    let expected = if matches!(action.kind(), ActionKind::BatchCancelOrder) {
                         action.spot_cancel_id()
                     } else {
                         Some(reference)
                     };
-                    if item["clOrdID"].as_str() != expected {
+                    let omitted_failed_cancel_id = action.spot_cancel_id().is_some()
+                        && item.get("clOrdID").is_none()
+                        && item["code"].as_i64().is_some_and(|code| code != 0);
+                    if !omitted_failed_cancel_id && item["clOrdID"].as_str() != expected {
                         return Err(unknown("gateway did not echo the client request ID"));
                     }
                 }
                 check_order_item(item, reference, action, 0)?;
-                if action.kind() == ActionKind::CancelOrder
-                    && !matches_cancel_target(item, action.perps_cancel_target(0))
-                {
-                    return Err(unknown("gateway returned a different cancellation target"));
-                }
             }
         }
         ActionKind::NewDcaOrder => {
@@ -87,10 +87,10 @@ pub(super) fn decode_submission(
         }
         ActionKind::CancelDcaOrder(id) => {
             check_code(&data, reference)?;
-            strategy_id(&data, reference, Some(id))?;
+            strategy_id(&data, reference, Some(*id))?;
         }
         ActionKind::NewTwapOrder => strategy_id(&data, reference, None)?,
-        ActionKind::CancelTwapOrder(id) => strategy_id(&data, reference, Some(id))?,
+        ActionKind::CancelTwapOrder(id) => strategy_id(&data, reference, Some(*id))?,
         ActionKind::TransferAsset => {
             let returned_id = data["id"]
                 .as_u64()
@@ -100,9 +100,12 @@ pub(super) fn decode_submission(
                 return Err(unknown("gateway returned a different transfer ID"));
             }
         }
-        ActionKind::ModifyOrder => {
+        ActionKind::ModifyOrder(target) => {
             // A response may omit the payload or include an item code.
             if !data.is_null() {
+                if conflicts_with_target(&data, target) {
+                    return Err(unknown("gateway returned a different modification target"));
+                }
                 check_code(&data, reference)?;
             }
         }
@@ -121,9 +124,9 @@ pub(super) fn decode_submission(
     } else {
         "partial"
     };
-    let reference = match data.get("orderID").and_then(Value::as_u64) {
-        Some(id) => id.to_string(),
-        None => reference.to_owned(),
+    let reference = match action.kind() {
+        ActionKind::NewDcaOrder | ActionKind::NewTwapOrder => data["orderID"].to_string(),
+        _ => reference.to_owned(),
     };
     Ok(Submission {
         status,
@@ -156,24 +159,17 @@ fn strategy_id(data: &Value, reference: &str, expected: Option<u64>) -> Result<(
 
 fn batch_items(
     references: &[String],
-    positional: bool,
     entries: &[Value],
     action: &PreparedAction,
 ) -> Vec<BatchItem> {
-    // Perps cancel receipts follow request order. Failed entries have no target ID.
-    // A contradictory echo or length breaks the positional mapping for the entire batch.
-    let ordered = positional
-        && references.len() == entries.len()
-        && entries.iter().enumerate().all(|(index, entry)| {
-            let target = action.perps_cancel_target(index);
-            entry["code"].as_i64() != Some(0) || matches_cancel_target(entry, target)
-        });
+    let perps_cancels = matches!(action.kind(), ActionKind::CancelOrder)
+        .then(|| match_perps_cancels(action, references.len(), entries));
     references
         .iter()
         .enumerate()
         .map(|(index, reference)| {
-            let entry = if positional {
-                ordered.then(|| &entries[index])
+            let entry = if let Some(matched) = &perps_cancels {
+                matched[index]
             } else {
                 let mut matches = entries
                     .iter()
@@ -205,13 +201,51 @@ fn batch_items(
         .collect()
 }
 
+fn match_perps_cancels<'a>(
+    action: &PreparedAction,
+    target_count: usize,
+    entries: &'a [Value],
+) -> Vec<Option<&'a Value>> {
+    // A row can echo both ID kinds, possibly pointing at two different signed targets.
+    let mut matches = vec![Vec::new(); target_count];
+    let mut ordered = entries.len() == target_count;
+    for (row, entry) in entries.iter().enumerate() {
+        let targets: Vec<_> = (0..target_count)
+            .filter(|&i| matches_cancel_target(entry, action.perps_cancel_target(i)))
+            .collect();
+        for &i in &targets {
+            ordered &= i == row;
+            matches[i].push((targets.len() == 1).then_some(entry));
+        }
+    }
+    matches
+        .into_iter()
+        .enumerate()
+        .map(|(i, matched)| match matched.as_slice() {
+            [entry] => *entry,
+            // Omitted IDs are attributable by position only while the response agrees with that order.
+            [] if ordered => Some(&entries[i]),
+            _ => None,
+        })
+        .collect()
+}
+
 fn check_order_item(
     entry: &Value,
     reference: &str,
     action: &PreparedAction,
     index: usize,
 ) -> Result<()> {
-    check_code(entry, reference)?;
+    if action
+        .perps_cancel_target(index)
+        .is_some_and(|target| conflicts_with_target(entry, target))
+    {
+        return Err(Error::new(
+            ErrorKind::SubmissionUnknown,
+            "gateway returned a different cancellation target",
+        )
+        .with_reference(reference));
+    }
     if let Some((order_id, original)) = action.spot_cancel_target(index) {
         // An echoed target must agree with the signed request.
         let wrong_id = order_id
@@ -228,7 +262,18 @@ fn check_order_item(
             .with_reference(reference));
         }
     }
-    Ok(())
+    check_code(entry, reference)
+}
+
+fn conflicts_with_target(entry: &Value, target: &OrderReference) -> bool {
+    match target {
+        OrderReference::Id(id) => entry
+            .get("orderID")
+            .is_some_and(|v| v.as_u64() != Some(*id)),
+        OrderReference::ClientId(id) => {
+            entry.get("clOrdID").is_some_and(|v| v.as_str() != Some(id))
+        }
+    }
 }
 
 fn matches_cancel_target(entry: &Value, target: Option<&OrderReference>) -> bool {

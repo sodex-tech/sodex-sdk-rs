@@ -252,9 +252,15 @@ pub struct SpotOrder {
     pub r#type: String,
     #[serde(rename = "f")]
     pub time_in_force: String,
-    #[serde(rename = "p")]
+    #[serde(
+        rename = "p",
+        deserialize_with = "crate::serde_helpers::decimal_or_empty_as_zero"
+    )]
     pub price: Decimal,
-    #[serde(rename = "q")]
+    #[serde(
+        rename = "q",
+        deserialize_with = "crate::serde_helpers::decimal_or_empty_as_zero"
+    )]
     pub quantity: Decimal,
     #[serde(rename = "F", skip_serializing_if = "Option::is_none")]
     pub funds: Option<Decimal>,

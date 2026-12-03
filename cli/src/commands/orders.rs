@@ -27,11 +27,11 @@ pub enum Order {
         side: OrderSide,
         #[arg(long, value_enum, default_value = "limit")]
         order_type: Type,
-        #[arg(long)]
+        #[arg(long, value_parser = super::parse_strict_decimal)]
         price: Option<Decimal>,
-        #[arg(long)]
+        #[arg(long, value_parser = super::parse_strict_decimal)]
         quantity: Option<Decimal>,
-        #[arg(long)]
+        #[arg(long, value_parser = super::parse_strict_decimal)]
         funds: Option<Decimal>,
         #[arg(long, value_enum)]
         time_in_force: Option<Tif>,
@@ -202,8 +202,10 @@ pub async fn run(client: &TradingClient, market: Market, command: Order) -> Resu
             target,
         } => {
             let target = target.reference();
+            target.validate_lookup()?;
+            let resolved = client.resolve_symbol(market, &symbol).await?;
             let order = client
-                .find_order(market, owner, account_id, &symbol, &target)
+                .find_order(market, owner, account_id, &resolved.name, &target)
                 .await?;
             Ok(json!({
                 "status": if order.is_some() { "found" } else { "not_found_in_open_or_recent_history" },
@@ -234,18 +236,43 @@ pub async fn run(client: &TradingClient, market: Market, command: Order) -> Resu
                     .await?;
                 if let Some(order) = order {
                     result["last_known_order_status"] = order["status"].clone();
-                    let decimal = |key| order[key].as_str()?.parse::<Decimal>().ok();
-                    result["remaining_quantity"] = json!(
-                        decimal("origQty")
-                            .zip(decimal("executedQty"))
-                            .and_then(|(total, filled)| total.checked_sub(filled))
-                    );
-                    result["quantity_unit"] = json!(symbol.base_coin);
+                    if let (Some(total), Some(filled)) = (
+                        order_quantity(&order, "origQty")?,
+                        order_quantity(&order, "executedQty")?,
+                    ) && total > Decimal::ZERO
+                        && total >= filled
+                    {
+                        result["remaining_quantity"] =
+                            json!(total.checked_sub(filled).ok_or_else(|| {
+                                Error::new(
+                                    ErrorKind::DecodeFailed,
+                                    "remaining quantity exceeds decimal range",
+                                )
+                            })?);
+                        result["quantity_unit"] = json!(symbol.base_coin);
+                    }
                 }
             }
             Ok(result)
         }
     }
+}
+
+fn order_quantity(order: &Value, key: &str) -> Result<Option<Decimal>> {
+    order
+        .get(key)
+        .map(|value| {
+            value
+                .as_str()
+                .and_then(|s| Decimal::from_str_exact(s).ok())
+                .ok_or_else(|| {
+                    Error::new(
+                        ErrorKind::DecodeFailed,
+                        format!("order {key} must be an exact decimal string"),
+                    )
+                })
+        })
+        .transpose()
 }
 
 #[derive(Subcommand)]
@@ -408,6 +435,9 @@ pub async fn check_account(
     keystore: Option<PathBuf>,
     api_key_name: Option<String>,
 ) -> Result<Value> {
+    if account_id == 0 {
+        return Err(invalid("--account-id must be positive"));
+    }
     let query = HistoryQuery {
         account_id: Some(account_id),
         ..Default::default()
@@ -415,6 +445,9 @@ pub async fn check_account(
     let state = client
         .account_json(market, owner, AccountQuery::State, &query)
         .await?;
+    if state["aid"].as_u64() == Some(0) {
+        return Err(invalid("trading account was not found"));
+    }
     if state["aid"].as_u64() != Some(account_id) {
         return Err(Error::new(
             ErrorKind::NetworkMismatch,

@@ -12,7 +12,7 @@ Use `--format json` for a single response. Branch on `ok` first, then inspect th
 | Batch with rejected or unresolved items | Nonzero | `ok: true` and ordered outcomes in `data.items` |
 | Command error | Nonzero | `ok: false` and an `error` object |
 
-Use `error.kind` in program logic and `error.message` for display. An HTTP 429 can include `error.retry_after_seconds`. A ValueChain RPC rejection can include `error.rpc_code` and, for a contract revert, `error.revert_data`. Consumers should tolerate additional fields and unknown variants.
+Use `error.kind` in program logic and `error.message` for display. When available, `error.http_status` contains the numeric HTTP response status. An HTTP 429 can include `error.retry_after_seconds`. A ValueChain RPC rejection can include `error.rpc_code` and, for a contract revert, `error.revert_data`. Consumers should tolerate additional fields and unknown variants.
 
 ## Batch results
 

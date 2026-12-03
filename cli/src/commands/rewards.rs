@@ -6,6 +6,7 @@ use sodex_sdk::{
     Error, ErrorKind, NetworkConfig, Result,
     rewards::{RewardAction, RewardQuery, RewardsClient},
 };
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 #[derive(Subcommand)]
@@ -16,6 +17,9 @@ pub enum Rewards {
         keystore: PathBuf,
         #[arg(long)]
         token_file: PathBuf,
+        /// Approve the wallet challenge without interactive review.
+        #[arg(long)]
+        accept_challenge: bool,
     },
     Query {
         #[arg(value_enum)]
@@ -72,12 +76,24 @@ pub async fn rewards(config: NetworkConfig, command: Rewards) -> Result<Value> {
         Rewards::Login {
             keystore,
             token_file,
+            accept_challenge,
         } => {
             if token_file.exists() {
                 return Err(invalid("token file already exists"));
             }
+            if !accept_challenge && !std::io::stdin().is_terminal() {
+                return Err(invalid(
+                    "interactive challenge review requires a terminal or --accept-challenge",
+                ));
+            }
             let signer = wallet::load(&keystore)?;
-            let token = zeroize::Zeroizing::new(client.sign_in(&signer).await?);
+            let token = zeroize::Zeroizing::new(if accept_challenge {
+                client.sign_in(&signer).await?
+            } else {
+                client
+                    .sign_in_with_review(&signer, review_challenge)
+                    .await?
+            });
             wallet::write_private(&token_file, token.as_bytes())?;
             Ok(json!({"owner":signer.address(),"token_file":token_file}))
         }
@@ -159,4 +175,16 @@ fn load_token(path: &Path) -> Result<zeroize::Zeroizing<String>> {
         )
     })?;
     Ok(zeroize::Zeroizing::new(token))
+}
+
+fn review_challenge(message: &str) -> Result<()> {
+    // rpassword opens the controlling terminal for both the prompt and the answer.
+    let answer = rpassword::prompt_password(format!(
+        "Rewards requests a signature for this message:\n{message:?}\nType yes to sign (input hidden): "
+    ))
+    .map_err(|_| invalid("cannot read controlling terminal for review; automation requires --accept-challenge"))?;
+    if answer.trim() != "yes" {
+        return Err(invalid("wallet challenge declined"));
+    }
+    Ok(())
 }

@@ -46,7 +46,7 @@ impl TradingClient {
         }
         if let Some(name) = api_key_name {
             validate_key_name(name)?;
-            if action.kind() == ActionKind::RevokeApiKey {
+            if matches!(action.kind(), ActionKind::RevokeApiKey) {
                 return Err(Error::new(
                     ErrorKind::InvalidInput,
                     "revocation requires the master wallet",
@@ -82,21 +82,26 @@ impl TradingClient {
             || status.is_redirection()
             || status == StatusCode::REQUEST_TIMEOUT
         {
-            return Err(unknown(
-                "gateway returned an indeterminate submission result",
-            ));
-        }
-        if !status.is_success() {
             return Err(
-                transport::gateway_http_error(response, ErrorKind::BusinessRejected)
-                    .await
-                    .with_reference(reference),
+                unknown("gateway returned an indeterminate submission result")
+                    .with_http_status(status.as_u16()),
             );
         }
-        let result: Value = response
-            .json()
+        if !status.is_success() {
+            return Err(transport::gateway_http_error(
+                response,
+                ErrorKind::BusinessRejected,
+                self.config.max_response_bytes(),
+            )
             .await
-            .map_err(|_| unknown("cannot decode the submission response"))?;
+            .with_reference(reference));
+        }
+        let result = transport::read_json_bounded(
+            response,
+            self.config.max_response_bytes(),
+            Some(reference),
+        )
+        .await?;
         decode_submission(action, result)
     }
 }
@@ -141,34 +146,123 @@ impl TradingClient {
             .header("X-API-Nonce", nonce)
             .header("X-API-Sign", signature);
         let reference = format!("{owner}:{}:{nonce}", authorization.action_name());
-        // After this rate-limit response, check Spot and Perps authorizations before retrying.
         let envelope = gateway
-            .envelope(request, Some(&reference))
-            .await
-            .map_err(|mut error| {
-                if error.kind == ErrorKind::BusinessRejected
-                    && error
-                        .message
-                        .ends_with(": Too many requests. Please try again later.")
+            .envelope_with_http_error(request, Some(&reference), |error, body| {
+                let middleware_limit = body.is_some_and(|body| {
+                    body["code"].as_i64() == Some(429)
+                        && body["error"].as_str() == Some("Rate limit exceeded")
+                });
+                if (error.http_status == Some(429) && !middleware_limit)
+                    || body.is_none_or(|body| !body.is_object() || mentions_market(body))
                 {
                     error.kind = ErrorKind::SubmissionUnknown;
-                    error
-                        .message
-                        .push_str("; check both Spot and Perps authorizations");
                 }
-                error
-            })?;
-        if envelope["code"].as_i64().is_some_and(|code| code != 0)
-            && let Some(message) = envelope["error"].as_str()
-            && (message.starts_with("spot: ") || message.starts_with("perps: "))
-        {
-            return Err(Error::new(
-                ErrorKind::SubmissionUnknown,
-                format!("{message}; check both Spot and Perps authorizations"),
-            )
-            .with_reference(reference));
+            })
+            .await
+            .map_err(authorization_error)?;
+        // Only an explicit request-wide preflight rejection rules out partial execution.
+        let preflight = envelope["code"].as_i64() == Some(-1)
+            && envelope["data"].is_null()
+            && envelope["error"]
+                .as_str()
+                .is_some_and(pre_dispatch_validation);
+        let data = Gateway::decode_envelope(envelope, Some(&reference)).map_err(|mut error| {
+            if !preflight {
+                error.kind = ErrorKind::SubmissionUnknown;
+            }
+            authorization_error(error)
+        })?;
+        if !data.is_null() && (!data.is_object() || authorization_failure(&data)) {
+            return Err(authorization_error(
+                Error::new(
+                    ErrorKind::SubmissionUnknown,
+                    "contradictory authorization result",
+                )
+                .with_reference(reference),
+            ));
         }
-        Gateway::decode_envelope(envelope, Some(&reference))?;
         Ok(json!({"status":"submitted","reference":reference}))
     }
+}
+
+fn pre_dispatch_validation(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    if [
+        "spot:",
+        "perps:",
+        "engine",
+        "internal",
+        "unavailable",
+        "timeout",
+        "timed out",
+        "deadline exceeded",
+        "connection",
+        "rpc error",
+        "backpressure",
+        "too many requests",
+    ]
+    .iter()
+    .any(|marker| message.contains(marker))
+    {
+        return false;
+    }
+    message.starts_with("invalid parameter:")
+        || [
+            "x-api-nonce",
+            "x-api-sign",
+            "x-api-chain",
+            "invalid request",
+            "invalid account",
+            "invalid signature",
+            "invalid nonce",
+            "unauthorized",
+        ]
+        .iter()
+        .any(|prefix| {
+            message
+                .strip_prefix(prefix)
+                .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with([' ', ':']))
+        })
+}
+
+fn mentions_market(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(key, v)| matches!(key.as_str(), "spot" | "perps") || mentions_market(v)),
+        Value::Array(values) => values.iter().any(mentions_market),
+        Value::String(message) => {
+            let message = message.to_ascii_lowercase();
+            message.contains("spot:") || message.contains("perps:")
+        }
+        _ => false,
+    }
+}
+
+fn authorization_failure(data: &Value) -> bool {
+    !data["error"].is_null()
+        || !data["failed"].is_null()
+        || data.get("success").and_then(Value::as_bool) == Some(false)
+        || matches!(
+            data["status"].as_str(),
+            Some("failed" | "rejected" | "error")
+        )
+        || data.get("code").is_some_and(|v| v.as_i64() != Some(0))
+        || ["spot", "perps"]
+            .iter()
+            .filter_map(|market| data.get(market))
+            .any(|v| {
+                v.as_bool() == Some(false)
+                    || matches!(v.as_str(), Some("failed" | "error" | "rejected"))
+                    || authorization_failure(v)
+            })
+}
+
+fn authorization_error(mut error: Error) -> Error {
+    if error.kind == ErrorKind::SubmissionUnknown {
+        error
+            .message
+            .push_str("; check both Spot and Perps authorizations");
+    }
+    error
 }

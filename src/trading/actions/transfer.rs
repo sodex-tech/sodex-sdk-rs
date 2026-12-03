@@ -3,6 +3,7 @@ use super::{
     kind::ActionKind,
     orders::validation::{invalid, validate_account},
     prepared::PreparedAction,
+    validate_wire_decimal,
 };
 
 use crate::{Decimal, Market, Network, Result};
@@ -47,7 +48,7 @@ impl TransferRoute {
 pub struct TransferCoin {
     pub id: u64,
     pub name: String,
-    pub precision: u8,
+    pub precision: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -63,8 +64,25 @@ impl Transfer {
     pub fn prepare(&self, network: Network) -> Result<PreparedAction> {
         validate_account(self.id)?;
         validate_account(self.from_account_id)?;
+        const DESTINATION: u64 = 999;
+        if self.from_account_id == DESTINATION {
+            return Err(invalid(
+                "transfer source must differ from destination account 999",
+            ));
+        }
+        if self.route.market() == Market::Spot
+            && (self.from_account_id > i64::MAX as u64 || self.id > i64::MAX as u64)
+        {
+            return Err(invalid(
+                "Spot transfer account and request IDs must fit int64",
+            ));
+        }
+        if self.coin.precision > 18 {
+            return Err(invalid("transfer coin precision exceeds 18"));
+        }
+        validate_wire_decimal(self.amount, "amount")?;
         let amount = self.amount.normalize();
-        if amount <= Decimal::ZERO || amount.scale() > u32::from(self.coin.precision) {
+        if amount <= Decimal::ZERO || amount.scale() > self.coin.precision {
             return Err(invalid(
                 "transfer amount must be positive and within the coin precision",
             ));
@@ -85,7 +103,7 @@ impl Transfer {
         let body = Body {
             id: self.id,
             from_account_id: self.from_account_id,
-            to_account_id: 999,
+            to_account_id: DESTINATION,
             coin_id: self.coin.id,
             amount,
             kind: self.route.code(),

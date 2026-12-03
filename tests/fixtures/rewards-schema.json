@@ -60,22 +60,42 @@
     "wins": 0
   },
   "history": {
-    "items": [],
-    "total": 0,
-    "totalRewardByAsset": [],
-    "totalRewardUsd": "0.00"
+    "items": [
+      {
+        "requestId": 19,
+        "tokenId": 73,
+        "level": "Rare",
+        "rewardUsd": "1.25",
+        "reward": {
+          "asset": {"address": "0x0101010101010101010101010101010101010101", "symbol": "DEMO", "decimals": 6},
+          "amount": "2.50",
+          "amountRaw": "2500000"
+        },
+        "settledAt": 1700000000,
+        "pfpTokenId": 42
+      }
+    ],
+    "total": 1,
+    "totalRewardByAsset": [
+      {
+        "asset": {"address": "0x0101010101010101010101010101010101010101", "symbol": "DEMO", "decimals": 6},
+        "amount": "2.50",
+        "amountRaw": "2500000"
+      }
+    ],
+    "totalRewardUsd": "1.25"
   },
   "jobs": {
-    "jobs": []
+    "jobs": [{"jobId": 17, "kind": "open", "status": "pending"}]
   },
   "ledger": {
-    "items": [],
-    "total": 0
+    "items": [{"kind": "open", "tsMs": 1700000000123, "rewardUsd": "1.25"}],
+    "total": 1
   },
   "pfps": {
-    "pfps": [],
-    "total": 0,
-    "won": []
+    "pfps": [{"profileTokenId": 42, "source": "box"}],
+    "total": 1,
+    "won": [{"profileTokenId": 42, "fromBoxTokenId": 73, "requestId": 19, "held": true}]
   },
   "points": {
     "currentTier": "IRON",

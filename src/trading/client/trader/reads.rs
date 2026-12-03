@@ -5,7 +5,7 @@ use crate::{
     trading::{
         HistoryQuery,
         actions::orders::validation::{invalid, validate_account},
-        client::account::LOOKUP_HISTORY_LIMIT,
+        client::account::{LOOKUP_HISTORY_LIMIT, order_identity_matches},
         read_types::{
             AccountTrade, PerpsAccountOpenOrders, PerpsOrder, SpotAccountOpenOrders, SpotOrder,
         },
@@ -111,6 +111,7 @@ impl<S: Signer, M> MarketTrader<'_, S, M> {
         target: &OrderRef,
     ) -> Result<OrderLookup> {
         validate_account(self.account_id)?;
+        target.validate_lookup()?;
         let instrument = self.resolve(symbol).await?;
         let symbol = &instrument.symbol().name;
         let query = HistoryQuery {
@@ -118,9 +119,15 @@ impl<S: Signer, M> MarketTrader<'_, S, M> {
             ..Default::default()
         };
 
-        let matches = |row: &AccountOrder| match target {
-            OrderRef::Id(id) => row.common().order_id == *id,
-            OrderRef::ClientId(id) => row.common().client_order_id == *id,
+        let matches = |row: &AccountOrder| {
+            let row = row.common();
+            order_identity_matches(
+                symbol,
+                target,
+                Some(&row.symbol),
+                Some(row.order_id),
+                Some(&row.client_order_id),
+            )
         };
         let open = match self.open_orders(owner, query.clone()).await? {
             MarketData::Spot(snapshot) => snapshot
@@ -138,10 +145,7 @@ impl<S: Signer, M> MarketTrader<'_, S, M> {
             return Ok(OrderLookup::Found(Box::new(order)));
         }
 
-        let history_query = HistoryQuery {
-            limit: Some(LOOKUP_HISTORY_LIMIT),
-            ..query
-        };
+        let history_query = query.for_order_lookup(self.market);
         let history = match self.order_history(owner, history_query).await? {
             MarketData::Spot(rows) => rows.into_iter().map(AccountOrder::Spot).find(matches),
             MarketData::Perps(rows) => rows.into_iter().map(AccountOrder::Perps).find(matches),

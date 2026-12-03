@@ -1,5 +1,7 @@
-//! Identifies an exchange action in both signing and HTTP submission.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use super::orders::cancel::OrderReference;
+
+/// Identifies an exchange action in both signing and HTTP submission.
+#[derive(Debug, Clone)]
 pub(in crate::trading) enum ActionKind {
     NewOrder,
     CancelOrder,
@@ -8,7 +10,7 @@ pub(in crate::trading) enum ActionKind {
     RevokeApiKey,
     TransferAsset,
     ReplaceOrder,
-    ModifyOrder,
+    ModifyOrder(OrderReference),
     ScheduleCancel,
     UpdateLeverage,
     UpdateCollateral,
@@ -20,7 +22,7 @@ pub(in crate::trading) enum ActionKind {
 }
 
 impl ActionKind {
-    pub(in crate::trading) fn name(self) -> &'static str {
+    pub(in crate::trading) fn name(&self) -> &'static str {
         match self {
             Self::NewOrder => "newOrder",
             Self::CancelOrder => "cancelOrder",
@@ -29,7 +31,7 @@ impl ActionKind {
             Self::RevokeApiKey => "revokeAPIKey",
             Self::TransferAsset => "transferAsset",
             Self::ReplaceOrder => "replaceOrder",
-            Self::ModifyOrder => "modifyOrder",
+            Self::ModifyOrder(_) => "modifyOrder",
             Self::ScheduleCancel => "scheduleCancel",
             Self::UpdateLeverage => "updateLeverage",
             Self::UpdateCollateral => "updateCollateral",
@@ -42,7 +44,7 @@ impl ActionKind {
     }
 
     #[cfg(feature = "http")]
-    pub(in crate::trading) fn route(self) -> (reqwest::Method, &'static [&'static str]) {
+    pub(in crate::trading) fn route(&self) -> (reqwest::Method, &'static [&'static str]) {
         use reqwest::Method;
         match self {
             Self::NewOrder => (Method::POST, &["trade", "orders"]),
@@ -52,7 +54,7 @@ impl ActionKind {
             Self::RevokeApiKey => (Method::DELETE, &["accounts", "api-keys"]),
             Self::TransferAsset => (Method::POST, &["accounts", "transfers"]),
             Self::ReplaceOrder => (Method::POST, &["trade", "orders", "replace"]),
-            Self::ModifyOrder => (Method::POST, &["trade", "orders", "modify"]),
+            Self::ModifyOrder(_) => (Method::POST, &["trade", "orders", "modify"]),
             Self::ScheduleCancel => (Method::POST, &["trade", "orders", "schedule-cancel"]),
             Self::UpdateLeverage => (Method::POST, &["trade", "leverage"]),
             Self::UpdateCollateral => (Method::POST, &["trade", "collateral"]),

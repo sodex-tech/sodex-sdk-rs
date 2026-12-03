@@ -55,18 +55,35 @@ pub fn read_error(error: reqwest::Error) -> Error {
 }
 
 #[cfg(feature = "http")]
-pub(crate) async fn gateway_http_error(response: reqwest::Response, kind: ErrorKind) -> Error {
+pub(crate) async fn gateway_http_error(
+    response: reqwest::Response,
+    kind: ErrorKind,
+    max_bytes: usize,
+) -> Error {
+    gateway_http_error_body(response, kind, max_bytes).await.0
+}
+
+#[cfg(feature = "http")]
+async fn gateway_http_error_body(
+    response: reqwest::Response,
+    kind: ErrorKind,
+    max_bytes: usize,
+) -> (Error, Option<serde_json::Value>) {
     let status = response.status();
-    let mut error = Error::new(kind, format!("gateway returned HTTP {status}"));
-    if status != reqwest::StatusCode::TOO_MANY_REQUESTS {
-        return error;
+    let mut error = Error::new(kind, format!("gateway returned HTTP {status}"))
+        .with_http_status(status.as_u16());
+    if !status.is_client_error() {
+        return (error, None);
     }
     error.retry_after_seconds = response
         .headers()
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|header| header.to_str().ok())
         .and_then(|seconds| seconds.parse().ok());
-    if let Ok(body) = response.json::<serde_json::Value>().await {
+    let body = read_json_bounded(response, max_bytes.min(64 * 1024), None)
+        .await
+        .ok();
+    if let Some(body) = &body {
         if let Some(detail) = ["error", "msg", "message"].iter().find_map(|key| {
             body.get(key)
                 .and_then(serde_json::Value::as_str)
@@ -79,7 +96,7 @@ pub(crate) async fn gateway_http_error(response: reqwest::Response, kind: ErrorK
             .as_u64()
             .or(error.retry_after_seconds);
     }
-    error
+    (error, body)
 }
 
 #[cfg(feature = "http")]
@@ -90,4 +107,50 @@ pub(crate) fn decode_data<T: serde::de::DeserializeOwned>(data: serde_json::Valu
             format!("invalid response data: {error}"),
         )
     })
+}
+
+#[cfg(feature = "http")]
+pub(crate) async fn read_json_bounded(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    reference: Option<&str>,
+) -> Result<serde_json::Value> {
+    let too_large = || {
+        response_error(
+            reference,
+            ErrorKind::DecodeFailed,
+            "response exceeds configured byte limit",
+        )
+    };
+    if response
+        .content_length()
+        .is_some_and(|len| len > max_bytes as u64)
+    {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| {
+        response_error(
+            reference,
+            ErrorKind::DecodeFailed,
+            "cannot read response body",
+        )
+    })? {
+        if chunk.len() > max_bytes - body.len() {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body)
+        .map_err(|_| response_error(reference, ErrorKind::DecodeFailed, "invalid response JSON"))
+}
+
+#[cfg(feature = "http")]
+fn response_error(reference: Option<&str>, kind: ErrorKind, message: impl Into<String>) -> Error {
+    match reference {
+        Some(reference) => {
+            Error::new(ErrorKind::SubmissionUnknown, message).with_reference(reference)
+        }
+        None => Error::new(kind, message),
+    }
 }

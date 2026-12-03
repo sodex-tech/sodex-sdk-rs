@@ -19,14 +19,14 @@ async fn main() -> common::Result {
     let side = common::side(&mut args)?;
     let kind = match args.next().as_deref() {
         Some("quantity") => OrderKind::MarketQuantity {
-            quantity: common::arg(&mut args, "base quantity")?,
+            quantity: common::decimal_arg(&mut args, "base quantity")?,
         },
         Some("funds") => OrderKind::MarketFunds {
-            funds: common::arg(&mut args, "quote amount")?,
+            funds: common::decimal_arg(&mut args, "quote amount")?,
         },
         Some("ioc") => OrderKind::Limit {
-            quantity: common::arg(&mut args, "base quantity")?,
-            price: common::arg(&mut args, "limit price")?,
+            quantity: common::decimal_arg(&mut args, "base quantity")?,
+            price: common::decimal_arg(&mut args, "limit price")?,
             time_in_force: TimeInForce::Ioc,
         },
         _ => return Err("choose quantity, funds, or ioc".into()),

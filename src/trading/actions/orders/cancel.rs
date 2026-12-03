@@ -38,6 +38,15 @@ impl OrderReference {
         }
     }
 
+    /// Check that the reference identifies an order before starting a lookup.
+    pub fn validate_lookup(&self) -> Result<()> {
+        match self {
+            Self::Id(0) => Err(invalid("order ID must be positive")),
+            Self::ClientId(id) if id.trim().is_empty() => Err(invalid("client order ID is empty")),
+            _ => Ok(()),
+        }
+    }
+
     fn validate(&self) -> Result<()> {
         match self {
             Self::Id(0) => Err(invalid("order ID must be positive")),
@@ -149,6 +158,5 @@ pub(in crate::trading::actions) fn schedule_cancel(
         ActionKind::ScheduleCancel,
         body.account_id,
         body,
-        None,
     )
 }

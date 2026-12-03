@@ -255,7 +255,11 @@ pub struct WealthAssetBaseInfo {
     pub full_name: String,
     #[serde(rename = "intro")]
     pub intro: String,
-    #[serde(rename = "websiteInfoList")]
+    #[serde(
+        rename = "websiteInfoList",
+        default,
+        deserialize_with = "crate::serde_helpers::vec_or_null"
+    )]
     pub website_info_list: Vec<String>,
 }
 

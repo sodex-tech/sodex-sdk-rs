@@ -146,3 +146,28 @@ fn perps_ticker_accepts_missing_changes_while_spot_requires_them() {
     assert!(ticker.change.is_none() && ticker.change_pct.is_none());
     assert!(serde_json::from_value::<SpotTicker>(value).is_err());
 }
+
+#[test]
+fn nullable_order_book_sides_and_empty_history_decimals() {
+    use serde_json::json;
+    use sodex_sdk::trading::{
+        read_types::{PerpsOrder, SpotOrder},
+        types::OrderBook,
+    };
+    let book: OrderBook =
+        serde_json::from_value(json!({"blockHeight":1,"blockTime":2,"updateID":3,"bids":null}))
+            .unwrap();
+    assert!(book.bids.is_empty() && book.asks.is_empty());
+
+    let mut order = json!({"symbol":"BTC-USD","orderID":7,"clOrdID":"funds","side":"BUY",
+        "type":"MARKET","timeInForce":"IOC","status":"FILLED","executedQty":"1",
+        "executedValue":"2","marginFrozen":"0","createdAt":1,"updatedAt":2,
+        "price":"","origQty":null,"funds":"","positionSide":"BOTH","reduceOnly":false});
+    let rows: Vec<PerpsOrder> = serde_json::from_value(json!([order])).unwrap();
+    let spot: SpotOrder = serde_json::from_value(order.clone()).unwrap();
+    for row in [&spot, &rows[0].spot_order] {
+        assert_eq!((row.price, row.quantity, row.funds), (None, None, None));
+    }
+    order["price"] = json!("bad-price");
+    assert!(serde_json::from_value::<SpotOrder>(order).is_err());
+}

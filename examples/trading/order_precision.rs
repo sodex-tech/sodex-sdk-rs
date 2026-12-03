@@ -28,8 +28,8 @@ async fn main() -> common::Result {
     let market = common::market(&mut args)?;
     let symbol: String = common::arg(&mut args, "symbol")?;
     let side = common::side(&mut args)?;
-    let price = common::arg(&mut args, "price boundary")?;
-    let quantity = common::arg(&mut args, "quantity")?;
+    let price = common::decimal_arg(&mut args, "price boundary")?;
+    let quantity = common::decimal_arg(&mut args, "quantity")?;
     let metadata = TradingClient::testnet()?
         .instrument(market, &symbol)
         .await?;
@@ -77,4 +77,12 @@ fn non_power_of_ten_tick_preserves_price_bound() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn decimal_arguments_require_exact_plain_decimals() {
+    let parse = |s: &str| common::decimal_arg(&mut [s.to_owned()].into_iter(), "price");
+    assert_eq!(parse(" 1.50 ").unwrap(), Decimal::new(150, 2));
+    assert!(parse("1e2").is_err());
+    assert!(parse("1.00000000000000000000000000001").is_err());
 }

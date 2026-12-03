@@ -1,7 +1,7 @@
 use super::{prepare as prepare_action, side};
 
 use crate::trading::actions::orders::validation::{invalid, validate_account};
-use crate::trading::actions::{kind::ActionKind, prepared::PreparedAction};
+use crate::trading::actions::{kind::ActionKind, prepared::PreparedAction, validate_wire_decimal};
 use crate::{Decimal, Market, Network, Result};
 
 use serde::{Deserialize, Serialize};
@@ -15,13 +15,22 @@ pub struct Dca {
     pub symbol_id: u64,
     pub side: u8,
     #[serde(serialize_with = "crate::trading::actions::decimal")]
+    #[serde(deserialize_with = "crate::trading::actions::exact_decimal")]
     pub amount: Decimal,
     pub schedule: DcaSchedule,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(serialize_with = "crate::trading::actions::optional_decimal")]
+    #[serde(
+        default,
+        deserialize_with = "crate::trading::actions::optional_exact_decimal"
+    )]
     pub min_price: Option<Decimal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(serialize_with = "crate::trading::actions::optional_decimal")]
+    #[serde(
+        default,
+        deserialize_with = "crate::trading::actions::optional_exact_decimal"
+    )]
     pub max_price: Option<Decimal>,
     pub randomize: bool,
     pub immediate: bool,
@@ -73,6 +82,13 @@ pub(in crate::trading::actions) fn prepare(
 ) -> Result<PreparedAction> {
     validate_account(body.symbol_id)?;
     side(body.side)?;
+    validate_wire_decimal(body.amount, "amount")?;
+    if let Some(min) = body.min_price {
+        validate_wire_decimal(min, "minPrice")?;
+    }
+    if let Some(max) = body.max_price {
+        validate_wire_decimal(max, "maxPrice")?;
+    }
     body.schedule.validate()?;
     if body.amount < Decimal::from(10)
         || (body.randomize && matches!(body.schedule.kind, ScheduleKind::Interval))
@@ -95,6 +111,5 @@ pub(in crate::trading::actions) fn prepare(
         ActionKind::NewDcaOrder,
         body.account_id,
         body,
-        None,
     )
 }

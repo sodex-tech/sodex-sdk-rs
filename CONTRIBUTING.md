@@ -43,6 +43,6 @@ Use testnet for live development and specify the network in examples that compar
 
 ## Publishing a release
 
-Set the public repository URL in the package metadata before publishing. Review the file lists with `cargo package --locked --allow-dirty --list -p sodex-sdk` and the equivalent command for `sodex-cli`. Keep the SDK examples and the complete `skills/sodex/` directory in the SDK package.
+Both crates inherit the public repository URL from `[workspace.package]`. Before publishing, confirm CI passed the workspace advisory check and built both release archives. CI checks their file lists for the licenses, READMEs, SDK ABI, Skill and example, and CLI output contract and entry point. Review the full lists with `cargo package --locked --allow-dirty --list -p sodex-sdk` and the equivalent command for `sodex-cli`. Keep the SDK examples and the complete `skills/sodex/` directory in the SDK package. The advisory check also runs weekly.
 
 Publish `sodex-sdk` first. Once its version resolves in the crates.io index, publish `sodex-cli` and verify installation of the released CLI and Skill in a clean environment.

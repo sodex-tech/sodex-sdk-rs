@@ -12,6 +12,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub struct Nonce(Arc<AtomicU64>);
 
 impl Nonce {
+    /// Create a session-scoped counter for one signer. Share its clones across all
+    /// concurrent writers for that address and pass the values to the explicit-nonce APIs.
+    /// Dropping the last clone releases the counter without a process-global entry.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Reuse one counter for each signing address within the process.
     pub fn for_signer(address: Address) -> Self {
         static NONCES: OnceLock<Mutex<HashMap<Address, Arc<AtomicU64>>>> = OnceLock::new();

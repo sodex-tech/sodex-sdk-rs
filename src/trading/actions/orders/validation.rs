@@ -1,3 +1,4 @@
+use crate::trading::actions::validate_wire_decimal;
 use crate::trading::models::rest::market::OrderRules;
 use crate::{Decimal, Error, ErrorKind, Result};
 
@@ -60,6 +61,7 @@ pub(in crate::trading) fn validate_quantity(
 }
 
 fn aligned(value: Decimal, increment: Decimal, precision: Option<i32>, label: &str) -> Result<()> {
+    validate_wire_decimal(value, label)?;
     if value <= Decimal::ZERO || value.checked_rem(increment) != Some(Decimal::ZERO) {
         return Err(invalid(format!(
             "{label} must be positive and aligned to increment {increment}"
@@ -107,8 +109,9 @@ pub(in crate::trading) fn limit_notional(
 pub(in crate::trading) fn validate_funds(
     funds: Decimal,
     symbol: &OrderRules<'_>,
-    reduce_only: bool,
+    check_notional: bool,
 ) -> Result<()> {
+    validate_wire_decimal(funds, "funds")?;
     if funds <= Decimal::ZERO {
         return Err(invalid("funds must be positive"));
     }
@@ -118,7 +121,7 @@ pub(in crate::trading) fn validate_funds(
     {
         return Err(invalid("funds exceed the quote coin precision"));
     }
-    if !reduce_only {
+    if check_notional {
         bounds(funds, symbol.min_notional, symbol.max_notional, "funds")?;
     }
     Ok(())

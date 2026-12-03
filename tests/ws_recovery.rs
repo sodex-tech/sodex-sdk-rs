@@ -16,8 +16,8 @@ use yawc::{Frame, HttpWebSocket, WebSocket};
 async fn subscription_rejections_report_gateway_detail_and_end_the_stream() {
     for (payload, detail) in [
         (
-            r#"{"op":"error","code":"429","error":"rate limit exceeded, retry after 5s"}"#,
-            "429: rate limit exceeded, retry after 5s",
+            r#"{"op":"error","code":"-32602","error":"invalid channel"}"#,
+            "-32602: invalid channel",
         ),
         (
             r#"{"op":"subscribe","success":false,"error":"symbol not found"}"#,
@@ -73,7 +73,7 @@ async fn mock_stream(request: Subscription) -> (TcpListener, EventStream) {
     (listener, stream)
 }
 
-async fn accept_subscription(listener: &TcpListener, params: &Value) -> HttpWebSocket {
+async fn receive_subscription(listener: &TcpListener, params: &Value) -> HttpWebSocket {
     tokio::time::timeout(Duration::from_secs(5), async {
         let (io, _) = listener.accept().await.unwrap();
         let (tx, mut rx) = mpsc::channel(1);
@@ -93,13 +93,56 @@ async fn accept_subscription(listener: &TcpListener, params: &Value) -> HttpWebS
         let frame = ws.next().await.unwrap();
         let request: Value = serde_json::from_slice(frame.payload()).unwrap();
         assert_eq!(request, json!({"op":"subscribe","params":params}));
-        ws.send(Frame::text(r#"{"op":"subscribe","success":true}"#))
-            .await
-            .unwrap();
         ws
     })
     .await
     .unwrap()
+}
+
+async fn accept_subscription(listener: &TcpListener, params: &Value) -> HttpWebSocket {
+    let mut ws = receive_subscription(listener, params).await;
+    ws.send(Frame::text(r#"{"op":"subscribe","success":true}"#))
+        .await
+        .unwrap();
+    ws
+}
+
+#[tokio::test]
+async fn rate_limits_during_subscribe_and_ping_wait_before_recovering() {
+    let params = json!({"channel":"trade","symbols":["BTC-USD"]});
+    let (listener, mut stream) = mock_stream(Subscription::trades(&["BTC-USD"]).unwrap()).await;
+    let mut ws = receive_subscription(&listener, &params).await;
+    for ping_phase in [false, true] {
+        if ping_phase {
+            elapse(21).await;
+            let ping = tokio::time::timeout(Duration::from_secs(3), ws.next())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(ping.payload()).unwrap(),
+                json!({"op":"ping"})
+            );
+        }
+        ws.send(Frame::text(
+            r#"{"op":"error","code":"429","error":"rate limit exceeded, retry after 5s"}"#,
+        ))
+        .await
+        .unwrap();
+        assert!(
+            matches!(next_event(&mut stream).await, Event::Disconnected {reason} if reason.contains("429"))
+        );
+        elapse(4).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), listener.accept())
+                .await
+                .is_err()
+        );
+        elapse(2).await;
+        ws = accept_subscription(&listener, &params).await;
+        assert!(matches!(next_event(&mut stream).await, Event::Recovered));
+    }
+    stream.close().await;
 }
 
 async fn next_event(stream: &mut EventStream) -> Event {
@@ -177,8 +220,6 @@ async fn l4_requires_exact_sequence_and_a_fresh_snapshot_after_reconnect() {
         matches!(next_event(&mut stream).await, Event::Data { kind, .. } if kind == "snapshot")
     );
     book_frame(&mut ws, "l4Book", "update", 20, Some(19)).await;
-    book_frame(&mut ws, "l4Book", "future", 99, None).await;
-    assert!(matches!(next_event(&mut stream).await, Event::Data { kind, .. } if kind == "future"));
     book_frame(&mut ws, "l4Book", "update", 23, Some(21)).await;
     assert!(matches!(next_event(&mut stream).await, Event::Data { data, .. } if data["u"] == 23));
     book_frame(&mut ws, "l4Book", "update", 25, Some(25)).await;
@@ -374,4 +415,123 @@ async fn malformed_l4_levels_invalidate_the_book_before_delivery() {
         assert!(matches!(next_event(&mut stream).await, Event::Data {data,..} if data["u"] == id));
     }
     stream.close().await;
+}
+
+#[tokio::test]
+async fn a_wrong_symbol_snapshot_is_rejected_before_delivery() {
+    for (channel, name) in [(Channel::L2Book, "l2Book"), (Channel::L4Book, "l4Book")] {
+        let params = json!({"channel":name,"symbol":"btc-usd"});
+        let request = Subscription::new(
+            channel,
+            serde_json::from_value(json!({"symbol":"btc-usd"})).unwrap(),
+        )
+        .unwrap();
+        let (listener, mut stream) = mock_stream(request).await;
+        let mut ws = accept_subscription(&listener, &params).await;
+        assert!(matches!(next_event(&mut stream).await, Event::Connected));
+        for (incoming, symbol) in [(name, "ETH-USD"), ("trade", "BTC-USD")] {
+            ws.send(Frame::text(json!({"channel":incoming,"type":"snapshot","data":{"s":symbol,"E":1,"u":10,"a":[],"b":[]}}).to_string())).await.unwrap();
+            assert!(
+                matches!(next_event(&mut stream).await, Event::Disconnected {reason} if reason.contains("does not match"))
+            );
+            ws = accept_subscription(&listener, &params).await;
+            assert!(matches!(next_event(&mut stream).await, Event::Recovered));
+        }
+        book_frame(&mut ws, name, "snapshot", 20, None).await;
+        assert!(matches!(next_event(&mut stream).await, Event::Data {data,..} if data["u"] == 20));
+        stream.close().await;
+    }
+}
+
+#[tokio::test]
+async fn contiguous_wrong_symbol_update_invalidates_the_l4_book() {
+    let request = Subscription::new(
+        Channel::L4Book,
+        serde_json::from_value(json!({"symbol":"BTC-USD"})).unwrap(),
+    )
+    .unwrap();
+    let params = json!({"channel":"l4Book","symbol":"BTC-USD"});
+    let (listener, mut stream) = mock_stream(request).await;
+    let mut ws = accept_subscription(&listener, &params).await;
+    assert!(matches!(next_event(&mut stream).await, Event::Connected));
+    book_frame(&mut ws, "l4Book", "snapshot", 10, None).await;
+    assert!(matches!(next_event(&mut stream).await, Event::Data { .. }));
+    ws.send(Frame::text(json!({"channel":"l4Book","type":"update","data":{"s":"ETH-USD","E":1,"U":11,"u":11,"a":[],"b":[]}}).to_string())).await.unwrap();
+    assert!(
+        matches!(next_event(&mut stream).await, Event::Disconnected {reason} if reason.contains("does not match"))
+    );
+    let mut ws = accept_subscription(&listener, &params).await;
+    assert!(matches!(next_event(&mut stream).await, Event::Recovered));
+    book_frame(&mut ws, "l4Book", "update", 11, Some(11)).await;
+    assert!(matches!(
+        next_event(&mut stream).await,
+        Event::Gap { expected: None, .. }
+    ));
+    assert!(matches!(
+        next_event(&mut stream).await,
+        Event::Disconnected { .. }
+    ));
+    let mut ws = accept_subscription(&listener, &params).await;
+    assert!(matches!(next_event(&mut stream).await, Event::Recovered));
+    book_frame(&mut ws, "l4Book", "snapshot", 20, None).await;
+    assert!(matches!(next_event(&mut stream).await, Event::Data {data,..} if data["u"] == 20));
+    stream.close().await;
+}
+
+#[tokio::test]
+async fn slow_consumer_sees_disconnect_before_fresh_book() {
+    let (listener, mut stream) = mock_stream(Subscription::l2_book("BTC-USD").unwrap()).await;
+    let params = json!({"channel":"l2Book","symbol":"BTC-USD"});
+    let mut ws = accept_subscription(&listener, &params).await;
+    assert!(matches!(next_event(&mut stream).await, Event::Connected));
+    for id in 1..=129 {
+        book_frame(&mut ws, "l2Book", "snapshot", id, None).await;
+    }
+    // Wait for the new connection without polling the stream, then resume the consumer.
+    let mut recovered = accept_subscription(&listener, &params).await;
+    book_frame(&mut recovered, "l2Book", "snapshot", 500, None).await;
+    assert!(
+        matches!(next_event(&mut stream).await, Event::Disconnected { reason }
+        if reason.contains("consumer lagged") && reason.contains("buffer full"))
+    );
+    assert!(matches!(next_event(&mut stream).await, Event::Recovered));
+    assert!(
+        matches!(next_event(&mut stream).await, Event::Data {kind, data, ..}
+        if kind == "snapshot" && data["u"] == 500)
+    );
+    stream.close().await;
+}
+
+#[tokio::test]
+async fn unsupported_depth_types_require_a_new_snapshot() {
+    for (channel, name, kind) in [
+        (Channel::L2Book, "l2Book", "update"),
+        (Channel::L2Book, "l2Book", "future"),
+        (Channel::L4Book, "l4Book", "future"),
+    ] {
+        let request = Subscription::new(
+            channel,
+            serde_json::from_value(json!({"symbol":"BTC-USD"})).unwrap(),
+        )
+        .unwrap();
+        let params = json!({"channel":name,"symbol":"BTC-USD"});
+        let (listener, mut stream) = mock_stream(request).await;
+        let mut ws = accept_subscription(&listener, &params).await;
+        assert!(matches!(next_event(&mut stream).await, Event::Connected));
+        book_frame(&mut ws, name, "snapshot", 1, None).await;
+        assert!(matches!(next_event(&mut stream).await, Event::Data { .. }));
+        book_frame(&mut ws, name, kind, 2, Some(2)).await;
+        assert!(
+            matches!(next_event(&mut stream).await, Event::Disconnected {reason}
+            if reason.contains(name) && reason.contains(kind))
+        );
+        let mut ws = accept_subscription(&listener, &params).await;
+        book_frame(&mut ws, name, "snapshot", 10, None).await;
+        assert!(matches!(next_event(&mut stream).await, Event::Recovered));
+        assert!(
+            matches!(next_event(&mut stream).await, Event::Data {data, kind, ..}
+            if kind == "snapshot" && data["u"] == 10)
+        );
+        stream.close().await;
+    }
 }

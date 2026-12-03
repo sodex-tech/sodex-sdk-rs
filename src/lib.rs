@@ -73,7 +73,6 @@ pub mod evm;
 #[cfg(any(feature = "http", feature = "evm"))]
 mod transport;
 
-#[cfg(feature = "http")]
 pub mod mirror;
 #[cfg(feature = "http")]
 pub mod relayer;

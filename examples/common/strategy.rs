@@ -1,9 +1,9 @@
-use crate::common::{Result, WriteOptions, arg, orders::AccountMarket};
+use crate::common::{Result, WriteOptions, arg, decimal_arg, orders::AccountMarket};
 
 use sodex_sdk::{
     Network,
     trading::{
-        TradingClient,
+        HistoryQuery, TradingClient,
         advanced::{AdvancedAction, DcaSchedule, ScheduleKind, StrategyCancel},
         trader::{DcaParams, TwapParams},
     },
@@ -30,12 +30,29 @@ impl Strategy {
         }
     }
 
+    fn matches_trade(self, parent: &str, client_id: &str) -> bool {
+        client_id == parent
+            || (matches!(self, Self::Twap)
+                && client_id
+                    .strip_prefix(parent)
+                    .is_some_and(|slice| slice.starts_with(':')))
+    }
+
     async fn inspect(self, client: &TradingClient, t: &AccountMarket, id: u64) -> Result<bool> {
-        let q = t.query();
+        let active_query = HistoryQuery {
+            account_id: Some(t.account),
+            symbol: Some(&t.symbol),
+            ..HistoryQuery::default()
+        };
+        let history_query = HistoryQuery {
+            account_id: Some(t.account),
+            limit: Some(100),
+            ..HistoryQuery::default()
+        };
         let (active, history, trades) = match self {
             Self::Twap => {
                 let active = client
-                    .active_twaps(t.market, t.owner, &q)
+                    .active_twaps(t.market, t.owner, &active_query)
                     .await?
                     .twaps
                     .into_iter()
@@ -44,15 +61,15 @@ impl Strategy {
                 (
                     active.is_some(),
                     client
-                        .twap_history(t.market, t.owner, &q)
+                        .twap_history(t.market, t.owner, &history_query)
                         .await
                         .map(|rows| format!("{:?}", rows.into_iter().find(|o| o.order_id == id))),
-                    client.twap_trades(t.market, t.owner, &q).await,
+                    client.twap_trades(t.market, t.owner, &history_query).await,
                 )
             }
             Self::Dca => {
                 let active = client
-                    .active_dcas(t.market, t.owner, &q)
+                    .active_dcas(t.market, t.owner, &active_query)
                     .await?
                     .dcas
                     .into_iter()
@@ -61,10 +78,10 @@ impl Strategy {
                 (
                     active.is_some(),
                     client
-                        .dca_history(t.market, t.owner, &q)
+                        .dca_history(t.market, t.owner, &history_query)
                         .await
                         .map(|rows| format!("{:?}", rows.into_iter().find(|o| o.order_id == id))),
-                    client.dca_trades(t.market, t.owner, &q).await,
+                    client.dca_trades(t.market, t.owner, &history_query).await,
                 )
             }
         };
@@ -78,7 +95,9 @@ impl Strategy {
                 let mut seen = std::collections::HashSet::new();
                 let mut sum = sodex_sdk::Decimal::ZERO;
                 for f in fills.into_iter().filter(|f| {
-                    f.symbol == t.symbol && f.client_order_id == parent && seen.insert(f.trade_id)
+                    f.symbol.eq_ignore_ascii_case(&t.symbol)
+                        && self.matches_trade(&parent, &f.client_order_id)
+                        && seen.insert(f.trade_id)
                 }) {
                     sum += f.quantity;
                     println!(
@@ -110,14 +129,14 @@ impl Strategy {
                 Some(match self {
                     Self::Twap => Start::Twap(TwapParams {
                         side,
-                        quantity: arg(&mut args, "total quantity")?,
+                        quantity: decimal_arg(&mut args, "total quantity")?,
                         minutes: arg(&mut args, "duration minutes")?,
                         randomize: false,
                         reduce_only: false,
                     }),
                     Self::Dca => Start::Dca(DcaParams {
                         side,
-                        amount: arg(&mut args, "quote amount per execution")?,
+                        amount: decimal_arg(&mut args, "quote amount per execution")?,
                         schedule: DcaSchedule {
                             kind: ScheduleKind::Daily,
                             hour: arg(&mut args, "UTC hour")?,
@@ -193,4 +212,14 @@ impl Strategy {
         }
         Ok(())
     }
+}
+
+#[test]
+fn strategy_trades_match_only_the_requested_parent() {
+    for id in ["twap:99", "twap:99:0", "twap:99:1"] {
+        assert!(Strategy::Twap.matches_trade("twap:99", id));
+    }
+    assert!(!Strategy::Twap.matches_trade("twap:99", "twap:990:0"));
+    assert!(Strategy::Dca.matches_trade("dca:42", "dca:42"));
+    assert!(!Strategy::Dca.matches_trade("dca:42", "dca:42:0"));
 }

@@ -37,14 +37,7 @@ pub(super) fn cancel(
 ) -> Result<PreparedAction> {
     validate_account(body.symbol_id)?;
     validate_account(body.order_id)?;
-    prepare(
-        network,
-        market,
-        kind,
-        body.account_id,
-        body,
-        Some(body.order_id.to_string()),
-    )
+    prepare(network, market, kind, body.account_id, body)
 }
 
 fn side(side: u8) -> Result<()> {

@@ -119,6 +119,36 @@ pub enum DirectVaultAction {
     },
 }
 
+/// Expected EIP-712 separators for a relayed request. An asset domain requests an ERC-2612 permit.
+#[derive(Debug, Clone, Copy)]
+pub struct TrustedVaultDomains {
+    pub vault: B256,
+    pub asset: Option<B256>,
+}
+
+pub fn eip712_domain_separator(
+    name: &str,
+    version: &str,
+    chain_id: u64,
+    verifying_contract: Address,
+) -> B256 {
+    alloy::sol_types::eip712_domain! {
+        name: name.to_owned(), version: version.to_owned(), chain_id: chain_id,
+        verifying_contract: verifying_contract,
+    }
+    .separator()
+}
+
+fn verify_domain(local: B256, reported: B256, pinned: Option<B256>) -> Result<B256> {
+    if reported.is_zero() || reported != local || pinned.is_some_and(|pin| pin != local) {
+        return Err(Error::new(
+            ErrorKind::SigningFailed,
+            "EIP-712 domain separator mismatch",
+        ));
+    }
+    Ok(local)
+}
+
 impl Vault {
     pub fn from_fund(fund: &Value) -> Result<Self> {
         if fund["fundType"] != "escrow_vault" {
@@ -281,6 +311,66 @@ impl Vault {
         })
     }
 
+    pub fn domain_separator(&self, name: &str, chain_id: u64) -> B256 {
+        eip712_domain_separator(name, "1", chain_id, self.address)
+    }
+
+    async fn verified_domains(
+        &self,
+        evm: &EvmClient,
+        permit: bool,
+        pins: Option<TrustedVaultDomains>,
+    ) -> Result<TrustedVaultDomains> {
+        let chain_id = evm.check_chain_id().await?;
+        let vault = IWealthVault::new(self.address, evm.provider());
+        if vault.getAsset().call().await? != self.asset {
+            return Err(Error::new(
+                ErrorKind::NetworkMismatch,
+                "fund metadata asset does not match the Vault contract",
+            ));
+        }
+        let domain = verify_domain(
+            self.domain_separator(&vault.name().call().await?, chain_id),
+            vault.DOMAIN_SEPARATOR().call().await?,
+            pins.map(|p| p.vault),
+        )?;
+        let asset = if permit {
+            let token = IWealthAsset::new(self.asset, evm.provider());
+            let metadata = token.eip712Domain().call().await;
+            let (name, version) = match metadata {
+                Ok(d) => {
+                    if d.fields.0 != [0x0f]
+                        || d.chainId != U256::from(chain_id)
+                        || d.verifyingContract != self.asset
+                        || !d.salt.is_zero()
+                        || !d.extensions.is_empty()
+                    {
+                        return Err(Error::new(
+                            ErrorKind::SigningFailed,
+                            "unexpected asset EIP-712 domain fields",
+                        ));
+                    }
+                    (d.name, d.version)
+                }
+                Err(err) if unsupported_domain_method(&err) => {
+                    (token.name().call().await?, "1".into())
+                }
+                Err(err) => return Err(err.into()),
+            };
+            Some(verify_domain(
+                eip712_domain_separator(&name, &version, chain_id, self.asset),
+                token.DOMAIN_SEPARATOR().call().await?,
+                pins.and_then(|p| p.asset),
+            )?)
+        } else {
+            None
+        };
+        Ok(TrustedVaultDomains {
+            vault: domain,
+            asset,
+        })
+    }
+
     pub async fn relayed_deposit(
         &self,
         evm: &EvmClient,
@@ -290,28 +380,66 @@ impl Vault {
         referral: B256,
         permit: bool,
     ) -> Result<Bytes> {
+        verify(signer.address(), Some(assets))?;
+        let domains = self.verified_domains(evm, permit, None).await?;
+        self.sign_deposit(evm, signer, assets, deadline, referral, domains)
+            .await
+    }
+
+    /// Verify caller-pinned domains. Supply an asset separator to include a permit.
+    pub async fn relayed_deposit_with_domains(
+        &self,
+        evm: &EvmClient,
+        signer: &impl Signer,
+        assets: U256,
+        deadline: U256,
+        referral: B256,
+        domains: TrustedVaultDomains,
+    ) -> Result<Bytes> {
+        verify(signer.address(), Some(assets))?;
+        let domains = self
+            .verified_domains(evm, domains.asset.is_some(), Some(domains))
+            .await?;
+        self.sign_deposit(evm, signer, assets, deadline, referral, domains)
+            .await
+    }
+
+    async fn sign_deposit(
+        &self,
+        evm: &EvmClient,
+        signer: &impl Signer,
+        assets: U256,
+        deadline: U256,
+        referral: B256,
+        domains: TrustedVaultDomains,
+    ) -> Result<Bytes> {
         let owner = signer.address();
-        verify(owner, Some(assets))?;
-        evm.check_chain_id().await?;
         let vault = IWealthVault::new(self.address, evm.provider());
-        let nonce = vault.nonces(owner).call().await.map_err(Error::from)?;
-        let domain = vault.DOMAIN_SEPARATOR().call().await.map_err(Error::from)?;
+        let nonce = vault.nonces(owner).call().await?;
+        let permit = if let Some(domain) = domains.asset {
+            let nonce = IWealthAsset::new(self.asset, evm.provider())
+                .nonces(owner)
+                .call()
+                .await?;
+            Some(permit_digest(
+                domain,
+                owner,
+                self.address,
+                assets,
+                nonce,
+                deadline,
+            ))
+        } else {
+            None
+        };
         let request = sign(
             signer,
-            deposit_digest(domain, owner, assets, nonce, deadline, referral),
+            deposit_digest(domains.vault, owner, assets, nonce, deadline, referral),
         )
         .await?;
-        let permit_signature = if permit {
-            let token = IWealthAsset::new(self.asset, evm.provider());
-            let nonce = token.nonces(owner).call().await.map_err(Error::from)?;
-            let domain = token.DOMAIN_SEPARATOR().call().await.map_err(Error::from)?;
-            sign(
-                signer,
-                permit_digest(domain, owner, self.address, assets, nonce, deadline),
-            )
-            .await?
-        } else {
-            Bytes::new()
+        let permit_signature = match permit {
+            Some(digest) => sign(signer, digest).await?,
+            None => Bytes::new(),
         };
         Ok(IWealthVault::requestDepositOnBehalfCall {
             onBehalf: owner,
@@ -333,12 +461,39 @@ impl Vault {
         deadline: U256,
         referral: B256,
     ) -> Result<Bytes> {
+        self.sign_redeem(evm, signer, shares, deadline, referral, None)
+            .await
+    }
+
+    /// Verify the vault domain against the caller’s pinned separator before signing.
+    pub async fn relayed_redeem_with_domain(
+        &self,
+        evm: &EvmClient,
+        signer: &impl Signer,
+        shares: U256,
+        deadline: U256,
+        referral: B256,
+        domain: B256,
+    ) -> Result<Bytes> {
+        self.sign_redeem(evm, signer, shares, deadline, referral, Some(domain))
+            .await
+    }
+
+    async fn sign_redeem(
+        &self,
+        evm: &EvmClient,
+        signer: &impl Signer,
+        shares: U256,
+        deadline: U256,
+        referral: B256,
+        domain: Option<B256>,
+    ) -> Result<Bytes> {
         let owner = signer.address();
         verify(owner, Some(shares))?;
-        evm.check_chain_id().await?;
+        let pins = domain.map(|vault| TrustedVaultDomains { vault, asset: None });
+        let domain = self.verified_domains(evm, false, pins).await?.vault;
         let vault = IWealthVault::new(self.address, evm.provider());
-        let nonce = vault.nonces(owner).call().await.map_err(Error::from)?;
-        let domain = vault.DOMAIN_SEPARATOR().call().await.map_err(Error::from)?;
+        let nonce = vault.nonces(owner).call().await?;
         let signature = sign(
             signer,
             redeem_digest(domain, owner, shares, nonce, deadline, referral),
@@ -353,6 +508,18 @@ impl Vault {
         }
         .abi_encode()
         .into())
+    }
+}
+
+// Tokens predating ERC-5267 may return empty data or revert for this selector.
+fn unsupported_domain_method(err: &alloy::contract::Error) -> bool {
+    use alloy::contract::Error as ContractError;
+    match err {
+        ContractError::ZeroData(..) => true,
+        ContractError::TransportError(error) => error.as_error_resp().is_some_and(|e| {
+            matches!(e.code, 3 | -32601) || e.message.contains("execution reverted")
+        }),
+        _ => false,
     }
 }
 

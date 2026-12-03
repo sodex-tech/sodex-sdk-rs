@@ -24,9 +24,9 @@ async fn main() -> common::Result {
     let symbol: String = arg(&mut args, "symbol")?;
     let owner: Address = arg(&mut args, "owner")?;
     let account = arg(&mut args, "account ID")?;
-    let price = arg(&mut args, "limit price")?;
-    let quantity = arg(&mut args, "quantity")?;
-    let replacement_price = arg(&mut args, "replacement price")?;
+    let price = common::decimal_arg(&mut args, "limit price")?;
+    let quantity = common::decimal_arg(&mut args, "quantity")?;
+    let replacement_price = common::decimal_arg(&mut args, "replacement price")?;
     let options = common::WriteOptions::parse(args)?;
     let client = TradingClient::testnet()?;
     let instrument = client.instrument(market, &symbol).await?;

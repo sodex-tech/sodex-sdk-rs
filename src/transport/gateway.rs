@@ -1,4 +1,6 @@
-use super::{client, gateway_http_error, read_error, route};
+use super::{
+    client, gateway_http_error_body, read_error, read_json_bounded, response_error, route,
+};
 
 use crate::{Error, ErrorKind, NetworkConfig, Result};
 
@@ -41,13 +43,24 @@ impl Gateway {
     }
 
     pub(crate) fn decode_envelope(envelope: Value, reference: Option<&str>) -> Result<Value> {
+        Self::decode_envelope_with(envelope, reference, |_, _| false)
+    }
+
+    pub(crate) fn decode_envelope_with(
+        mut envelope: Value,
+        reference: Option<&str>,
+        indeterminate: impl FnOnce(i64, &str) -> bool,
+    ) -> Result<Value> {
         match envelope["code"].as_i64() {
-            Some(0) => Ok(envelope.get("data").cloned().unwrap_or(Value::Null)),
+            Some(0) => Ok(envelope
+                .get_mut("data")
+                .map(Value::take)
+                .unwrap_or(Value::Null)),
             Some(code) => {
                 let message = envelope["error"]
                     .as_str()
                     .unwrap_or("service rejected request");
-                if message.starts_with("internal server error:") {
+                if message.starts_with("internal server error:") || indeterminate(code, message) {
                     return Err(response_error(
                         reference,
                         ErrorKind::ConnectionFailed,
@@ -76,6 +89,16 @@ impl Gateway {
         &self,
         request: RequestBuilder,
         reference: Option<&str>,
+    ) -> Result<Value> {
+        self.envelope_with_http_error(request, reference, |_, _| {})
+            .await
+    }
+
+    pub(crate) async fn envelope_with_http_error(
+        &self,
+        request: RequestBuilder,
+        reference: Option<&str>,
+        classify: impl FnOnce(&mut Error, Option<&Value>),
     ) -> Result<Value> {
         let response = request
             .header(reqwest::header::ACCEPT, "application/json")
@@ -106,31 +129,23 @@ impl Gateway {
                 reference,
                 ErrorKind::ConnectionFailed,
                 format!("gateway returned HTTP {status}"),
-            ));
+            )
+            .with_http_status(status.as_u16()));
         }
         if !status.is_success() {
-            let error = gateway_http_error(response, ErrorKind::BusinessRejected).await;
+            let (mut error, body) = gateway_http_error_body(
+                response,
+                ErrorKind::BusinessRejected,
+                self.config.max_response_bytes(),
+            )
+            .await;
+            classify(&mut error, body.as_ref());
             return Err(if let Some(reference) = reference {
                 error.with_reference(reference)
             } else {
                 error
             });
         }
-        response.json().await.map_err(|_| {
-            response_error(
-                reference,
-                ErrorKind::DecodeFailed,
-                "invalid gateway response JSON",
-            )
-        })
-    }
-}
-
-fn response_error(reference: Option<&str>, kind: ErrorKind, message: impl Into<String>) -> Error {
-    match reference {
-        Some(reference) => {
-            Error::new(ErrorKind::SubmissionUnknown, message).with_reference(reference)
-        }
-        None => Error::new(kind, message),
+        read_json_bounded(response, self.config.max_response_bytes(), reference).await
     }
 }

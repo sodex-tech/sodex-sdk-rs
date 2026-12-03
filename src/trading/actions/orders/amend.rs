@@ -1,11 +1,12 @@
 use super::{
     batch::{check_batch_size, unique},
+    cancel::OrderReference,
     validation::validate_identifier,
 };
 
 use crate::trading::actions::orders::validation::{invalid, validate_account};
 use crate::trading::actions::{kind::ActionKind, prepared::PreparedAction};
-use crate::trading::actions::{perps, prepare};
+use crate::trading::actions::{perps, prepare, validate_wire_decimal};
 use crate::{Decimal, Market, Network, Result};
 
 use serde::{Deserialize, Serialize};
@@ -33,9 +34,17 @@ pub struct Replacement {
     pub orig_cl_ord_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(serialize_with = "crate::trading::actions::optional_decimal")]
+    #[serde(
+        default,
+        deserialize_with = "crate::trading::actions::optional_exact_decimal"
+    )]
     pub price: Option<Decimal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(serialize_with = "crate::trading::actions::optional_decimal")]
+    #[serde(
+        default,
+        deserialize_with = "crate::trading::actions::optional_exact_decimal"
+    )]
     pub quantity: Option<Decimal>,
 }
 
@@ -54,12 +63,24 @@ pub struct ModifyStop {
     pub cl_ord_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(serialize_with = "crate::trading::actions::optional_decimal")]
+    #[serde(
+        default,
+        deserialize_with = "crate::trading::actions::optional_exact_decimal"
+    )]
     pub price: Option<Decimal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(serialize_with = "crate::trading::actions::optional_decimal")]
+    #[serde(
+        default,
+        deserialize_with = "crate::trading::actions::optional_exact_decimal"
+    )]
     pub quantity: Option<Decimal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(serialize_with = "crate::trading::actions::optional_decimal")]
+    #[serde(
+        default,
+        deserialize_with = "crate::trading::actions::optional_exact_decimal"
+    )]
     pub stop_price: Option<Decimal>,
 }
 
@@ -74,7 +95,7 @@ pub(in crate::trading::actions) fn replace(
         validate_account(order.symbol_id)?;
         validate_identifier(&order.cl_ord_id)?;
         target(order.orig_order_id, order.orig_cl_ord_id.as_deref())?;
-        changes(&[order.price, order.quantity])?;
+        changes(&[("price", order.price), ("quantity", order.quantity)])?;
         references.push(order.cl_ord_id.clone());
     }
     unique(&references)?;
@@ -84,7 +105,6 @@ pub(in crate::trading::actions) fn replace(
         ActionKind::ReplaceOrder,
         body.account_id,
         body,
-        None,
     )
     .map(|action| action.with_batch(references))
 }
@@ -96,24 +116,27 @@ pub(in crate::trading::actions) fn modify_stop(
 ) -> Result<PreparedAction> {
     perps(market)?;
     validate_account(body.symbol_id)?;
-    let reference = target(body.order_id, body.cl_ord_id.as_deref())?;
-    changes(&[body.price, body.quantity, body.stop_price])?;
+    let target = target(body.order_id, body.cl_ord_id.as_deref())?;
+    changes(&[
+        ("price", body.price),
+        ("quantity", body.quantity),
+        ("stopPrice", body.stop_price),
+    ])?;
     prepare(
         network,
         market,
-        ActionKind::ModifyOrder,
+        ActionKind::ModifyOrder(target),
         body.account_id,
         body,
-        Some(reference),
     )
 }
 
-fn target(order_id: Option<u64>, client_id: Option<&str>) -> Result<String> {
+fn target(order_id: Option<u64>, client_id: Option<&str>) -> Result<OrderReference> {
     match (order_id, client_id) {
-        (Some(id), None) if id > 0 => Ok(id.to_string()),
+        (Some(id), None) if id > 0 => Ok(OrderReference::Id(id)),
         (None, Some(id)) => {
             validate_identifier(id)?;
-            Ok(id.to_owned())
+            Ok(OrderReference::client_id(id))
         }
         _ => Err(invalid(
             "provide exactly one positive order ID or client ID",
@@ -121,11 +144,19 @@ fn target(order_id: Option<u64>, client_id: Option<&str>) -> Result<String> {
     }
 }
 
-fn changes(fields: &[Option<Decimal>]) -> Result<()> {
-    if fields.iter().all(Option::is_none) || fields.iter().flatten().any(|n| *n <= Decimal::ZERO) {
+fn changes(fields: &[(&str, Option<Decimal>)]) -> Result<()> {
+    if fields.iter().all(|(_, value)| value.is_none()) {
         return Err(invalid(
             "provide at least one change and use positive decimal values",
         ));
+    }
+    for &(field, value) in fields {
+        if let Some(value) = value {
+            validate_wire_decimal(value, field)?;
+            if value <= Decimal::ZERO {
+                return Err(invalid(format!("{field} must be positive")));
+            }
+        }
     }
     Ok(())
 }

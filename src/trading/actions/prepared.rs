@@ -75,6 +75,10 @@ impl PreparedAction {
     }
 
     pub(in crate::trading) fn with_batch(mut self, references: Vec<String>) -> Self {
+        if matches!(self.kind, ActionKind::ReplaceOrder) {
+            self.reference = references.join(",");
+            self.preview["reference"] = json!(self.reference);
+        }
         self.batch = Some(references);
         self
     }
@@ -102,8 +106,8 @@ impl PreparedAction {
     }
 
     #[cfg(feature = "http")]
-    pub(in crate::trading) fn kind(&self) -> ActionKind {
-        self.kind
+    pub(in crate::trading) fn kind(&self) -> &ActionKind {
+        &self.kind
     }
 
     pub(super) fn with_order_body(mut self, body: OrderBody) -> Self {

@@ -1,5 +1,6 @@
 #![cfg(feature = "http")]
 
+use alloy::signers::Signer;
 use alloy::{primitives::Signature, signers::local::PrivateKeySigner};
 use http_body_util::{BodyExt, Full};
 use hyper::{
@@ -15,8 +16,81 @@ use sodex_sdk::{
     rewards::{RewardAction, RewardQuery, RewardsClient},
     wealth::{FundQuery, WealthClient},
 };
-use std::convert::Infallible;
+use std::{
+    convert::Infallible,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+struct CountingSigner(PrivateKeySigner, AtomicUsize);
+
+#[async_trait::async_trait]
+impl Signer for CountingSigner {
+    async fn sign_hash(&self, hash: &B256) -> alloy::signers::Result<Signature> {
+        self.1.fetch_add(1, Ordering::Relaxed);
+        self.0.sign_hash(hash).await
+    }
+    fn address(&self) -> Address {
+        self.0.address()
+    }
+    fn chain_id(&self) -> Option<u64> {
+        self.0.chain_id()
+    }
+    fn set_chain_id(&mut self, chain_id: Option<u64>) {
+        self.0.set_chain_id(chain_id);
+    }
+}
+
 use tokio::net::TcpListener;
+
+const AUTH_VALIDATION: &[(&str, &str, ErrorKind)] = &[
+    (
+        "parameter",
+        "invalid parameter: accountID",
+        ErrorKind::BusinessRejected,
+    ),
+    (
+        "nonce-header",
+        "X-API-Nonce is required in header",
+        ErrorKind::BusinessRejected,
+    ),
+    (
+        "sign-header",
+        "X-API-Sign is invalid",
+        ErrorKind::BusinessRejected,
+    ),
+    (
+        "chain-header",
+        "X-API-Chain is invalid",
+        ErrorKind::BusinessRejected,
+    ),
+    (
+        "request",
+        "invalid request body: malformed JSON",
+        ErrorKind::BusinessRejected,
+    ),
+    (
+        "signature",
+        "invalid signature",
+        ErrorKind::BusinessRejected,
+    ),
+    ("nonce", "invalid nonce", ErrorKind::BusinessRejected),
+    ("auth", "unauthorized", ErrorKind::BusinessRejected),
+    (
+        "internal",
+        "internal server error: invalid account",
+        ErrorKind::SubmissionUnknown,
+    ),
+    (
+        "engine",
+        "invalid parameter: engine unavailable",
+        ErrorKind::SubmissionUnknown,
+    ),
+    (
+        "partial",
+        "perps: X-API-Nonce is invalid",
+        ErrorKind::SubmissionUnknown,
+    ),
+];
 
 #[tokio::test]
 async fn products_route_and_decode_service_envelopes() {
@@ -90,6 +164,34 @@ async fn products_route_and_decode_service_envelopes() {
         "gateway returned HTTP 429 Too Many Requests"
     );
     assert_eq!(rewards.sign_in(&signer).await.unwrap(), "sample-token");
+    let counting = CountingSigner(signer.clone(), AtomicUsize::new(0));
+    let error = rewards
+        .sign_in_with_review(&counting, |message| {
+            assert_eq!(message, "wallet challenge\n\nwhitespace preserved ");
+            Err(sodex_sdk::Error::new(
+                ErrorKind::InvalidInput,
+                "declined by reviewer",
+            ))
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, "declined by reviewer");
+    assert_eq!(counting.1.load(Ordering::Relaxed), 0);
+
+    let limited = RewardsClient::new(config.clone().with_max_response_bytes(12).unwrap()).unwrap();
+    let error = limited.challenge(address).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::DecodeFailed);
+    assert!(error.message.contains("byte limit"));
+    let error = limited
+        .execute(
+            RewardAction::OpenTreasure,
+            &json!({"count":1}),
+            "sample-token",
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::SubmissionUnknown);
+    assert!(error.reference.unwrap().starts_with("local:"));
     let query = RewardQuery::PointsSummary;
     assert_eq!(
         rewards.query(query, &[], None).await.unwrap_err().kind,
@@ -153,12 +255,38 @@ async fn products_route_and_decode_service_envelopes() {
 
     let trading = sodex_sdk::trading::TradingClient::new(config.clone()).unwrap();
     use sodex_sdk::trading::authorization::{Authorization, KeyPolicy, RegisterKey};
+    for name in ["ok-missing", "ok-null", "ok-object", "ok-markets"] {
+        let request = Authorization::Register(RegisterKey {
+            account_id: 42,
+            name: name.into(),
+            public_key: Address::repeat_byte(7),
+            expires_at: 0,
+            policy: KeyPolicy::Standard,
+        });
+        let result = trading.authorize(address, &request, &signer).await.unwrap();
+        assert_eq!(result["status"], "submitted");
+    }
     for (name, expected) in [
+        ("zero-failed", ErrorKind::SubmissionUnknown),
+        ("zero-market", ErrorKind::SubmissionUnknown),
+        ("zero-error", ErrorKind::SubmissionUnknown),
+        ("partial-400", ErrorKind::SubmissionUnknown),
+        ("empty-400", ErrorKind::SubmissionUnknown),
+        ("invalid-400", ErrorKind::SubmissionUnknown),
         ("market-unavailable", ErrorKind::SubmissionUnknown),
         ("rate-limited", ErrorKind::SubmissionUnknown),
         ("preflight", ErrorKind::BusinessRejected),
         ("quota", ErrorKind::BusinessRejected),
-    ] {
+        ("unknown-429", ErrorKind::SubmissionUnknown),
+        ("empty-429", ErrorKind::SubmissionUnknown),
+        ("spot-partial", ErrorKind::SubmissionUnknown),
+        ("mixed-results", ErrorKind::SubmissionUnknown),
+        ("no-reason", ErrorKind::SubmissionUnknown),
+        ("unrecognized", ErrorKind::SubmissionUnknown),
+    ]
+    .into_iter()
+    .chain(AUTH_VALIDATION.iter().map(|&(name, _, kind)| (name, kind)))
+    {
         let request = Authorization::Register(RegisterKey {
             account_id: 42,
             name: name.into(),
@@ -174,10 +302,19 @@ async fn products_route_and_decode_service_envelopes() {
             trading.authorize(address, &request, &signer).await
         }
         .unwrap_err();
-        assert_eq!(error.kind, expected);
+        assert_eq!(error.kind, expected, "{name}");
         assert!(error.reference.is_some());
         if expected == ErrorKind::SubmissionUnknown {
             assert!(error.message.contains("check both Spot and Perps"));
+        }
+        if matches!(name, "quota" | "empty-429" | "unknown-429" | "rate-limited") {
+            assert_eq!(error.http_status, Some(429));
+        }
+        if name.ends_with("-400") {
+            assert_eq!(error.http_status, Some(400));
+        }
+        if name == "empty-429" {
+            assert_eq!(error.retry_after_seconds, Some(17));
         }
         if name == "quota" {
             assert_eq!(error.retry_after_seconds, Some(5));
@@ -192,6 +329,7 @@ async fn products_route_and_decode_service_envelopes() {
     );
 
     let wealth = WealthClient::new(config).unwrap();
+    assert!(wealth.fund_summaries(&[]).await.unwrap().is_empty());
     let fund = wealth.fund("EXAMPLE", FundQuery::Info, &[]).await.unwrap();
     assert_eq!(fund["fundType"], "escrow_vault");
     #[cfg(feature = "evm")]
@@ -253,12 +391,52 @@ async fn response(request: Request<Incoming>, owner: Address) -> Response<Full<B
                     owner
                 );
             }
-            match request["name"].as_str().unwrap() {
+            let name = request["name"].as_str().unwrap();
+            if let Some((_, message, _)) = AUTH_VALIDATION.iter().find(|(case, _, _)| *case == name)
+            {
+                return Response::new(Full::new(Bytes::from(
+                    json!({"code":-1,"error":message}).to_string(),
+                )));
+            }
+            match name {
+                "zero-failed" => json!({"code":0,"data":{"failed":["spot"]}}),
+                "zero-market" => json!({"code":0,"data":{"spot":{"code":0},"perps":{"code":-1}}}),
+                "ok-missing" => json!({"code":0}),
+                "ok-null" => json!({"code":0, "data": null}),
+                "ok-object" => json!({"code":0, "data": {"registered":true}}),
+                "ok-markets" => json!({"code":0, "data": {"spot":{"code":0},"perps":{"code":0}}}),
+                "zero-error" => json!({"code":0,"data":{"error":"invalid signature"}}),
+                name @ ("partial-400" | "empty-400" | "invalid-400") => {
+                    let body = match name {
+                        "partial-400" => r#"{"message":"perps: service unavailable"}"#,
+                        "invalid-400" => "gateway unavailable",
+                        _ => "",
+                    };
+                    return Response::builder()
+                        .status(400)
+                        .body(Full::new(Bytes::from_static(body.as_bytes())))
+                        .unwrap();
+                }
+                "mixed-results" => {
+                    json!({"code":-1,"error":"invalid account","data":{"spot":{"code":0},"perps":{"code":-1}}})
+                }
+                "spot-partial" => json!({"code":-1,"error":"spot:invalid account"}),
+                "no-reason" => json!({"code":-1}),
+                "unrecognized" => json!({"code":-1,"error":"backend unavailable"}),
+                "empty-429" => {
+                    return Response::builder()
+                        .status(429)
+                        .header(hyper::header::RETRY_AFTER, "17")
+                        .body(Full::new(Bytes::new()))
+                        .unwrap();
+                }
                 "market-unavailable" => json!({"code":-1,"error":"perps: service unavailable"}),
                 "preflight" => json!({"code":-1,"error":"invalid account"}),
                 name => {
                     let data = if name == "quota" {
                         json!({"code":429,"error":"Rate limit exceeded","data":{"retryAfter":5}})
+                    } else if name == "unknown-429" {
+                        json!({"code":429,"error":"unknown quota source"})
                     } else {
                         json!({"code":-1,"error":"Too many requests. Please try again later."})
                     };
@@ -336,6 +514,7 @@ async fn response(request: Request<Incoming>, owner: Address) -> Response<Full<B
             }
         }
         "/api/v1/cybereator/profile/7" => json!({"profile":7}),
+        "/api/v1/wealth/funds" => json!({"code":0,"data":null}),
         "/api/v1/wealth/funds/EXAMPLE" => {
             json!({"code":0,"data":{"fundType":"escrow_vault","contracts":{"vault":Address::repeat_byte(4),"asset":Address::repeat_byte(5)}}})
         }

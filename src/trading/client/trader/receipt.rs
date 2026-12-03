@@ -55,10 +55,11 @@ impl OrderOutcome {
         if self.status != OrderStatus::Submitted {
             return None;
         }
-        self.order_id
-            .map(OrderRef::Id)
-            .or_else(|| self.client_order_id.as_ref().map(OrderRef::client_id))
+        self.client_order_id
+            .as_ref()
+            .map(OrderRef::client_id)
             .or_else(|| self.target.clone())
+            .or_else(|| self.order_id.map(OrderRef::Id))
     }
 }
 
@@ -67,7 +68,7 @@ impl OrderReceipt {
         submission: Submission,
         request_ids: Vec<String>,
         targets: Vec<OrderRef>,
-        kind: ActionKind,
+        kind: &ActionKind,
     ) -> Self {
         let overall = status(submission.status);
         let items = request_ids
@@ -98,7 +99,14 @@ impl OrderReceipt {
                         reference,
                         target,
                         client_order_id,
-                        order_id: order_id(data, overall),
+                        order_id: match kind {
+                            ActionKind::ModifyOrder(OrderRef::ClientId(id))
+                                if data["clOrdID"].as_str() != Some(id) =>
+                            {
+                                None
+                            }
+                            _ => order_id(data, overall),
+                        },
                         status: overall,
                         error: None,
                     }

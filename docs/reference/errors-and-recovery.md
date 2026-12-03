@@ -1,6 +1,6 @@
 # Errors and recovery
 
-Branch on Rust's non-exhaustive `ErrorKind` and retain the original request context. The human-readable message can change. For a write, record the network, account and operation reference before taking recovery action.
+Branch on `error.kind` and use the optional `Error.http_status` field for the HTTP response status. The human-readable message can change. For a write, record the network, account and operation reference before taking recovery action. The SDK marks `Error`, `ErrorKind` and the WebSocket enums `Channel`, `Event`, `TypedEvent` and `StreamData` as `#[non_exhaustive]`. Use `..` when destructuring the error and a fallback arm when matching the enums.
 
 | Observation | Next action |
 | --- | --- |
@@ -14,4 +14,10 @@ Branch on Rust's non-exhaustive `ErrorKind` and retain the original request cont
 | A batch returns `partial`, `rejected` or `unknown` | Inspect ordered item references. Reconcile unresolved items individually before issuing further orders or cancellations. |
 | Broadcast hash with no receipt yet | Poll by hash. After inclusion, inspect status and actual gas used. A successful deposit also requires destination credit. |
 
-For a missing order, query open orders, history and fills over the original submission window. A missing row on the latest page is inconclusive. For API key registration and Builder approvals, a request may have affected only one market. The [offline error example](../../examples/trading/error_handling.rs) reproduces a lost order reply; the [order guide](../guides/order-lifecycle.md) covers readback.
+For API key registration and Builder approvals, HTTP 429 or a gateway failure consistent with partial execution yields `SubmissionUnknown`. Check both Spot and Perps authorizations before retrying.
+
+A stop-order modification also yields `SubmissionUnknown` if the gateway echoes a conflicting target order ID or client order ID. Reconcile the original target using open orders, history and fills over the submission window. A missing row on the latest page is inconclusive. See the [order guide](../guides/order-lifecycle.md) and [offline error example](../../examples/trading/error_handling.rs).
+
+Mirror withdrawal signing reads the permit nonce and computes the EIP-712 digest locally for `SoDexTokenCallForPermit` version `1.0.0` on mainnet (chain ID `286623`). A zero or mismatched `hashCallForPermit` result returns `SigningFailed` before the caller's verifier or signer runs. Check the RPC endpoint and the deployed permit contract's domain and withdrawal type before retrying.
+
+Use `WithdrawalCommand::permit_digest(nonce, deadline)` to reproduce the digest offline. To apply an additional check before signing, use `sign_with_verifier` or pass `--expected-digest` to `sodex mirror withdraw`.

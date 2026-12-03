@@ -34,6 +34,9 @@ struct Cli {
     ws_url: Option<String>,
     #[arg(long, global = true, env = "SODEX_RPC_URL", hide_env_values = true)]
     rpc_url: Option<String>,
+    /// Maximum HTTP response body size in bytes.
+    #[arg(long, global = true, value_name = "BYTES")]
+    max_response_bytes: Option<usize>,
     #[command(subcommand)]
     command: Command,
 }
@@ -60,6 +63,10 @@ enum Command {
         address: sodex_sdk::Address,
         #[arg(value_enum)]
         kind: account::PublicData,
+        #[arg(long)]
+        account_id: Option<u64>,
+        #[arg(long)]
+        limit: Option<u32>,
     },
     /// Manage local encrypted signing wallets.
     Wallet {
@@ -118,6 +125,9 @@ impl Cli {
         if let Some(url) = &self.rpc_url {
             config = config.with_rpc(url)?;
         }
+        if let Some(bytes) = self.max_response_bytes {
+            config = config.with_max_response_bytes(bytes)?;
+        }
         Ok(config)
     }
 }
@@ -131,7 +141,14 @@ async fn run(cli: Cli) -> sodex_sdk::Result<Option<Value>> {
         Command::Check { service } => check::check(config, service).await.map(Some),
         Command::Spot { command } => market::trading(config, Market::Spot, command).await,
         Command::Perps { command } => market::trading(config, Market::Perps, command).await,
-        Command::Public { address, kind } => account::public(config, address, kind).await.map(Some),
+        Command::Public {
+            address,
+            kind,
+            account_id,
+            limit,
+        } => account::public(config, address, kind, account_id, limit)
+            .await
+            .map(Some),
         Command::Wallet { .. } => unreachable!("local wallet handled before network configuration"),
         Command::ApiKey { command } => {
             orders::api_key(sodex_sdk::trading::TradingClient::new(config)?, command)

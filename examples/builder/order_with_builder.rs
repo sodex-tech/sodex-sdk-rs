@@ -18,8 +18,8 @@ async fn main() -> common::Result {
     let symbol: String = arg(&mut args, "symbol")?;
     let owner: Address = arg(&mut args, "owner")?;
     let account = arg(&mut args, "account ID")?;
-    let price = arg(&mut args, "limit price")?;
-    let quantity = arg(&mut args, "quantity")?;
+    let price = common::decimal_arg(&mut args, "limit price")?;
+    let quantity = common::decimal_arg(&mut args, "quantity")?;
     let builder = OrderBuilder {
         id: arg(&mut args, "builder account ID")?,
         fee: arg(&mut args, "order fee in tenths of a bp")?,

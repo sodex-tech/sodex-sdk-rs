@@ -1,6 +1,7 @@
 //! Spot, perpetual futures, and public Trading API operations.
 
 mod actions;
+pub use actions::orders::batch::MAX_BATCH_SIZE;
 pub mod models;
 pub mod read_types;
 pub mod signing;

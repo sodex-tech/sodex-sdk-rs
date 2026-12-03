@@ -28,10 +28,19 @@ pub enum StopType {
 pub struct StopOrder {
     pub client_order_id: String,
     pub stop_type: StopType,
+    #[serde(deserialize_with = "crate::trading::actions::exact_decimal")]
     pub stop_price: Decimal,
     /// Omit for market execution when triggered.
+    #[serde(
+        default,
+        deserialize_with = "crate::trading::actions::optional_exact_decimal"
+    )]
     pub limit_price: Option<Decimal>,
     /// An attached stop defaults to the entry quantity. An independent reduce-only stop can use the full position size.
+    #[serde(
+        default,
+        deserialize_with = "crate::trading::actions::optional_exact_decimal"
+    )]
     pub quantity: Option<Decimal>,
 }
 

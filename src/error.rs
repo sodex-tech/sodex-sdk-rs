@@ -20,11 +20,15 @@ pub enum ErrorKind {
 
 #[derive(Debug, Clone, thiserror::Error, Serialize)]
 #[error("{message}")]
+#[non_exhaustive]
 pub struct Error {
     pub kind: ErrorKind,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
+    /// HTTP response status, when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
     /// ValueChain JSON-RPC error code.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rpc_code: Option<i64>,
@@ -42,10 +46,16 @@ impl Error {
             kind,
             message: message.into(),
             reference: None,
+            http_status: None,
             rpc_code: None,
             revert_data: None,
             retry_after_seconds: None,
         }
+    }
+
+    pub fn with_http_status(mut self, status: u16) -> Self {
+        self.http_status = Some(status);
+        self
     }
 
     pub fn with_reference(mut self, reference: impl Into<String>) -> Self {

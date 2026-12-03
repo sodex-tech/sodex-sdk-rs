@@ -41,6 +41,10 @@ pub(crate) fn load<T: serde::de::DeserializeOwned>(file: &Path) -> Result<T> {
     serde_json::from_slice(&json).map_err(|e| invalid(format!("invalid request JSON: {e}")))
 }
 
+fn parse_strict_decimal(s: &str) -> std::result::Result<sodex_sdk::Decimal, String> {
+    sodex_sdk::Decimal::from_str_exact(s.trim()).map_err(|e| format!("invalid exact decimal: {e}"))
+}
+
 fn invalid(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidInput, message)
 }

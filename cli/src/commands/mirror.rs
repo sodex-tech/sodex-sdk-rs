@@ -67,6 +67,9 @@ pub enum Mirror {
         file: PathBuf,
         #[arg(long)]
         deadline: U256,
+        /// Also require this digest to match the locally computed, RPC-verified permit digest.
+        #[arg(long)]
+        expected_digest: Option<B256>,
         #[arg(long)]
         dry_run: bool,
         /// Foundry keystore name or encrypted wallet file path.
@@ -139,6 +142,7 @@ pub async fn mirror(config: NetworkConfig, command: Mirror) -> Result<Value> {
             owner,
             file,
             deadline,
+            expected_digest,
             dry_run,
             keystore,
         } => {
@@ -147,7 +151,7 @@ pub async fn mirror(config: NetworkConfig, command: Mirror) -> Result<Value> {
             if dry_run {
                 return Ok(
                     json!({"status":"preview","network":config.network(),"owner":owner,"command":command,
-                    "raw_amount":command.raw_amount.to_string(),"deadline":deadline.to_string(),"cmd_data":data}),
+                    "raw_amount":command.raw_amount.to_string(),"deadline":deadline.to_string(),"cmd_data":data,"expected_digest":expected_digest,"digest_verified":false}),
                 );
             }
             let signer = wallet::load(
@@ -159,7 +163,19 @@ pub async fn mirror(config: NetworkConfig, command: Mirror) -> Result<Value> {
                 return Err(invalid("withdrawal owner does not match the keystore"));
             }
             let signed = command
-                .sign(&EvmClient::new(config)?, &signer, deadline)
+                .sign_with_verifier(
+                    &EvmClient::new(config)?,
+                    &signer,
+                    deadline,
+                    |hash, _, _, _| {
+                        if expected_digest.is_some_and(|expected| hash != expected) {
+                            return Err(invalid(
+                                "Mirror permit digest differs from the expected digest",
+                            ));
+                        }
+                        Ok(())
+                    },
+                )
                 .await?;
             let data = client.submit_withdrawal(owner, &signed).await?;
             Ok(json!({"status":"submitted","receipt":data}))

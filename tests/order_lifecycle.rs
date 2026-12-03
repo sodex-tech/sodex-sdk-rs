@@ -108,6 +108,11 @@ impl Gateway {
                     parts.headers["x-api-sign"].to_str().unwrap().to_owned(),
                 ));
                 assert_eq!(parts.headers["x-api-key"], "demo-key");
+                if path.ends_with("/modify") {
+                    return Response::new(Full::new(Bytes::from_static(
+                        br#"{"code":0,"data":{"code":0,"clOrdID":"life-cycle-1","orderID":999}}"#,
+                    )));
+                }
                 if raw.contains("partial-ok") {
                     return Response::new(Full::new(Bytes::from(
                         json!({
@@ -146,6 +151,22 @@ impl Gateway {
                     )));
                 } else if raw.contains("in-sequence") {
                     json!([{"code":0,"orderID":101},{"code":-1,"error":"order not found"}])
+                } else if raw.contains("id-only-batch") {
+                    json!([{"code":0,"orderID":101},{"code":0,"orderID":123}])
+                } else if raw.contains("conflicting-batch") {
+                    json!([{"code":0,"orderID":101},{"code":0,"clOrdID":"different"}])
+                } else if raw.contains("short-verified") {
+                    json!([{"code":0,"clOrdID":"short-verified"}])
+                } else if raw.contains("id-only-single") {
+                    json!([{"code":0,"orderID":123}])
+                } else if raw.contains("no-echo-single") {
+                    json!([{"code":0}])
+                } else if raw.contains("conflicting-single") {
+                    json!([{"code":0,"clOrdID":"different"}])
+                } else if raw.contains("failed-batch") {
+                    json!([{"code":-1,"orderID":102},{"code":-1,"clOrdID":"different"}])
+                } else if raw.contains("failed-single") {
+                    json!([{"code":-1,"clOrdID":"different"}])
                 } else if raw.contains("short-cancel") {
                     json!([{"code":-1,"error":"order not found"}])
                 } else if raw.contains("mixed-conflict") {
@@ -260,7 +281,7 @@ async fn submission_receipts_must_identify_the_requested_action() {
         symbol_id: 1,
         order_id: 21,
     };
-    let modify = AdvancedAction::ModifyStop(ModifyStop {
+    let stop = ModifyStop {
         account_id: 42,
         symbol_id: 1,
         order_id: Some(21),
@@ -268,9 +289,17 @@ async fn submission_receipts_must_identify_the_requested_action() {
         price: None,
         quantity: None,
         stop_price: Some(100.into()),
+    };
+    let modify_client = AdvancedAction::ModifyStop(ModifyStop {
+        order_id: None,
+        cl_ord_id: Some("21".into()),
+        ..stop.clone()
     })
     .prepare(network, Market::Perps)
     .unwrap();
+    let modify = AdvancedAction::ModifyStop(stop)
+        .prepare(network, Market::Perps)
+        .unwrap();
     let transfer = Transfer {
         id: 321,
         from_account_id: 42,
@@ -351,11 +380,25 @@ async fn submission_receipts_must_identify_the_requested_action() {
         ),
         (modify.clone(), json!({}), false),
         (modify.clone(), Value::Null, true),
-        (modify, json!({"code":0}), true),
+        (modify.clone(), json!({"code":0}), true),
+        (modify.clone(), json!({"code":0,"orderID":22}), false),
+        (modify.clone(), json!({"code":-1,"orderID":22}), false),
+        (modify, json!({"code":0,"orderID":21}), true),
+        (
+            modify_client.clone(),
+            json!({"code":0,"clOrdID":"22"}),
+            false,
+        ),
+        (
+            modify_client.clone(),
+            json!({"code":0,"clOrdID":"21","orderID":42}),
+            true,
+        ),
+        (modify_client, json!({"code":0,"orderID":42}), true),
         (transfer.clone(), json!({}), false),
         (transfer.clone(), json!({"id":"bad"}), false),
         (transfer.clone(), json!({"id":0}), true),
-        (transfer, json!({"id":"321"}), true),
+        (transfer, json!({"id":"321","orderID":999}), true),
     ];
     for (action, data, accepted) in cases {
         let expected_method = match action.action() {
@@ -575,17 +618,20 @@ async fn preview_submit_cancel_and_timeout_reconciliation() {
         .submit(&cancel_batch, &signer, Some("demo-key"))
         .await
         .unwrap();
-    assert_eq!(reordered.status, "unknown");
+    assert_eq!(reordered.status, "submitted");
     assert_eq!(reordered.items[0].reference, "101");
     assert_eq!(reordered.items[1].reference, "reordered-cancel");
-    assert!(reordered.items.iter().all(|item| item.status == "unknown"));
-    assert!(reordered.items.iter().all(|item| item.data.is_none()));
+    assert!(reordered.items.iter().all(|item| item.status == "accepted"));
+    assert_eq!(reordered.items[0].data.as_ref().unwrap()["orderID"], 101);
     assert_eq!(reordered.data[0]["clOrdID"], "reordered-cancel");
 
     for (target, expected) in [
         ("in-sequence", Some(["accepted", "rejected"])),
         ("short-cancel", Some(["unknown", "unknown"])),
-        ("mixed-conflict", Some(["unknown", "unknown"])),
+        ("mixed-conflict", Some(["accepted", "unknown"])),
+        ("short-verified", Some(["unknown", "accepted"])),
+        ("id-only-batch", Some(["accepted", "accepted"])),
+        ("conflicting-batch", Some(["accepted", "unknown"])),
         ("whole-failure", None),
     ] {
         let other = CancelRequest {
@@ -830,6 +876,9 @@ async fn bound_trader_reuses_rules_and_submits_the_original_signed_action_once()
     let prepared = perps.prepare_order(&instrument, &order).await.unwrap();
     assert_eq!(prepared.body(), low.body());
     let receipt = perps.place_order("BTC-USD", order).await.unwrap();
+    assert!(
+        matches!(receipt.items[0].order_ref(), Some(OrderRef::ClientId(id)) if id == "life-cycle-1")
+    );
     assert_eq!(receipt.items[0].order_id, Some(101));
     assert_eq!(receipt.status, OrderStatus::Submitted);
     assert_eq!(gateway.requests.lock().unwrap().len(), 2);
@@ -954,6 +1003,105 @@ async fn bound_trader_reuses_rules_and_submits_the_original_signed_action_once()
     assert_eq!(mismatched.items[0].status, OrderStatus::Unknown);
     assert!(mismatched.items[0].order_ref().is_none());
     assert!(mismatched.items[0].order_id.is_none());
+    use sodex_sdk::trading::trader::{Replace, StopChanges};
+    let modified = perps
+        .modify_stop_order(
+            &instrument,
+            OrderRef::client_id("life-cycle-1"),
+            StopChanges {
+                stop_price: Some(10000.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(modified.items[0].order_id, Some(999));
+    let perps_cancel = perps
+        .cancel_order(&instrument, OrderRef::client_id("life-cycle-1"))
+        .await
+        .unwrap();
+    let spot_cancel = spot
+        .cancel_order_with_id(
+            "BTC-USD",
+            OrderRef::client_id("original"),
+            Some("life-cycle-1".into()),
+        )
+        .await
+        .unwrap();
+    let replaced = perps
+        .replace_order(
+            &instrument,
+            OrderRef::Id(42),
+            Replace::price(10000.into()).client_id("life-cycle-1"),
+        )
+        .await
+        .unwrap();
+    for (receipt, expected) in [
+        (modified, "life-cycle-1"),
+        (perps_cancel, "life-cycle-1"),
+        (spot_cancel, "original"),
+        (replaced, "life-cycle-1"),
+    ] {
+        assert!(
+            matches!(receipt.items[0].order_ref(), Some(OrderRef::ClientId(id)) if id == expected)
+        );
+    }
+    for target in ["id-only-single", "no-echo-single"] {
+        let receipt = perps
+            .cancel_order(&instrument, OrderRef::client_id(target))
+            .await
+            .unwrap();
+        assert!(
+            matches!(receipt.items[0].order_ref(), Some(OrderRef::ClientId(id)) if id == target)
+        );
+    }
+    assert_eq!(
+        perps
+            .cancel_order(&instrument, OrderRef::client_id("conflicting-single"))
+            .await
+            .unwrap_err()
+            .kind,
+        ErrorKind::SubmissionUnknown
+    );
+    let conflict = perps
+        .cancel_order(&instrument, OrderRef::client_id("failed-single"))
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.kind, ErrorKind::SubmissionUnknown);
+    let batch = perps
+        .cancel_orders([
+            (&instrument, OrderRef::Id(101)),
+            (&instrument, OrderRef::client_id("failed-batch")),
+        ])
+        .await
+        .unwrap();
+    assert!(
+        batch
+            .items
+            .iter()
+            .all(|item| item.status == OrderStatus::Unknown)
+    );
+    let replacement = Replace::price(10000.into())
+        .client_id("submit-timeout")
+        .prepare(12345, &instrument, OrderRef::Id(42))
+        .unwrap();
+    let error = client
+        .submit(&replacement, &key, Some("demo-key"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::SubmissionUnknown);
+    assert_eq!(error.reference.as_deref(), Some("submit-timeout"));
+    use sodex_sdk::trading::advanced::{AdvancedAction, ReplaceOrders};
+    let mut replacements: ReplaceOrders = serde_json::from_str(replacement.body()).unwrap();
+    let mut second = replacements.orders[0].clone();
+    second.cl_ord_id = "second-replacement".into();
+    second.orig_order_id = Some(43);
+    replacements.orders.push(second);
+    let batch = AdvancedAction::Replace(replacements)
+        .prepare(Network::Testnet, Market::Perps)
+        .unwrap();
+    assert_eq!(batch.reference(), "submit-timeout,second-replacement");
+    assert_eq!(batch.preview()["reference"], batch.reference());
     let lookup = client
         .trader(555, &key)
         .perps()

@@ -3,6 +3,7 @@
     reason = "Each Cargo example uses only the helpers it needs"
 )]
 
+use alloy::signers::k256::elliptic_curve::zeroize::Zeroizing;
 use sodex_sdk::Market;
 use std::{
     error::Error,
@@ -29,6 +30,15 @@ where
         .next()
         .ok_or_else(|| format!("missing {name}; see examples/README.md"))?
         .parse()?)
+}
+
+pub fn decimal_arg(
+    args: &mut impl Iterator<Item = String>,
+    name: &str,
+) -> Result<sodex_sdk::Decimal> {
+    let raw: String = arg(args, name)?;
+    sodex_sdk::Decimal::from_str_exact(raw.trim())
+        .map_err(|e| format!("invalid {name}: {e}").into())
 }
 
 pub fn market(args: &mut impl Iterator<Item = String>) -> Result<Market> {
@@ -71,10 +81,12 @@ impl WriteOptions {
         if let Some(name) = &self.keystore {
             return unlock_keystore(name);
         }
-        std::env::var(variable)
-            .map_err(|_| format!("provide --keystore NAME or {variable}"))?
-            .parse()
-            .map_err(|_| format!("invalid signing key in {variable}").into())
+        Zeroizing::new(
+            std::env::var(variable)
+                .map_err(|_| format!("provide --keystore NAME or {variable}"))?,
+        )
+        .parse()
+        .map_err(|_| format!("invalid signing key in {variable}").into())
     }
 
     pub fn owner(
@@ -114,7 +126,7 @@ pub fn unlock_keystore(name: &str) -> Result<alloy::signers::local::PrivateKeySi
     if !path.is_file() {
         return Err(format!("keystore not found: {}", path.display()).into());
     }
-    let password = rpassword::prompt_password("Keystore password: ")?;
+    let password = Zeroizing::new(rpassword::prompt_password("Keystore password: ")?);
     alloy::signers::local::PrivateKeySigner::decrypt_keystore(path, password.as_bytes())
         .map_err(|_| "cannot decrypt keystore".into())
 }

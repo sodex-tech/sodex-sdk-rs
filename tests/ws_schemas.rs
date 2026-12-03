@@ -68,6 +68,31 @@ fn account_and_depth_updates_support_version_differences_and_validate_payloads()
         .unwrap(),
         StreamData::PerpsAccountOrders(_)
     ));
+    let mut by_funds = order.clone();
+    by_funds["p"] = json!("");
+    by_funds["q"] = json!("");
+    by_funds["F"] = json!("15");
+    let batch = json!([order, by_funds]);
+    for market in [Market::Spot, Market::Perps] {
+        let (normal, empty) =
+            match decode(market, "accountOrderUpdate", "update", batch.clone()).unwrap() {
+                StreamData::SpotAccountOrders(rows) => (
+                    rows[0].spot_order_update.spot_order.price,
+                    rows[1].spot_order_update.spot_order.clone(),
+                ),
+                StreamData::PerpsAccountOrders(rows) => (
+                    rows[0].perps_order_update.perps_order.spot_order.price,
+                    rows[1].perps_order_update.perps_order.spot_order.clone(),
+                ),
+                _ => panic!("expected account orders"),
+            };
+        assert_eq!(normal, sodex_sdk::Decimal::from(20));
+        assert_eq!(
+            (empty.price, empty.quantity),
+            (sodex_sdk::Decimal::ZERO, sodex_sdk::Decimal::ZERO)
+        );
+        assert_eq!(empty.funds, Some(15.into()));
+    }
     let mut spot_order = order;
     spot_order.as_object_mut().unwrap().remove("ps");
     spot_order.as_object_mut().unwrap().remove("R");
@@ -123,6 +148,9 @@ fn account_and_depth_updates_support_version_differences_and_validate_payloads()
     );
 
     let depth = json!({"s":"BTC-USD","U":7,"u":8,"E":2,"a":[["10","0"]],"b":[]});
+    assert!(
+        matches!(decode(Market::Perps, "l2Book", "update", depth.clone()).unwrap(), StreamData::Unknown(raw) if raw == depth)
+    );
     let StreamData::DepthUpdate(update) = decode(Market::Perps, "l4Book", "update", depth).unwrap()
     else {
         panic!("expected depth update")

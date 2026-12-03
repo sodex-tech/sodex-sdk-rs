@@ -37,14 +37,18 @@ pub enum TimeInForce {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OrderKind {
     Limit {
+        #[serde(deserialize_with = "crate::trading::actions::exact_decimal")]
         price: Decimal,
+        #[serde(deserialize_with = "crate::trading::actions::exact_decimal")]
         quantity: Decimal,
         time_in_force: TimeInForce,
     },
     MarketQuantity {
+        #[serde(deserialize_with = "crate::trading::actions::exact_decimal")]
         quantity: Decimal,
     },
     MarketFunds {
+        #[serde(deserialize_with = "crate::trading::actions::exact_decimal")]
         funds: Decimal,
     },
 }
@@ -178,7 +182,7 @@ impl OrderRequest {
                 if market == Market::Spot && self.side == Side::Sell {
                     return Err(invalid("Spot market funds apply to buy orders"));
                 }
-                validate_funds(funds, symbol, self.reduce_only)?;
+                validate_funds(funds, symbol, !self.reduce_only)?;
                 (2, TimeInForce::Ioc, None, None, Some(funds), None)
             }
         };

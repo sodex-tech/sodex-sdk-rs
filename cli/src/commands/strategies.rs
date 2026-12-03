@@ -9,7 +9,7 @@ use serde_json::Value;
 use sodex_sdk::{
     Market, Result,
     trading::{
-        TradingClient,
+        MAX_BATCH_SIZE, TradingClient,
         advanced::{AdvancedAction, prepare_batch},
         signing::{
             CancelRequest, OrderReference, OrderRequest, PerpsBracketRequest, PerpsStopRequest,
@@ -176,9 +176,11 @@ fn symbol<'a>(
 }
 
 fn batch_size(count: usize) -> Result<()> {
-    if (1..=100).contains(&count) {
+    if (1..=MAX_BATCH_SIZE).contains(&count) {
         Ok(())
     } else {
-        Err(invalid("batch must contain 1–100 entries"))
+        Err(invalid(format!(
+            "batch must contain 1–{MAX_BATCH_SIZE} entries"
+        )))
     }
 }

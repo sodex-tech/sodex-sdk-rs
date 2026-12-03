@@ -16,6 +16,14 @@ use std::path::PathBuf;
 
 #[derive(Subcommand)]
 pub enum Wealth {
+    Health {
+        #[arg(long = "query", short)]
+        params: Vec<QueryPair>,
+    },
+    LegacyFundInfo {
+        #[arg(long = "query", short)]
+        params: Vec<QueryPair>,
+    },
     Funds {
         #[arg(long = "query", short)]
         params: Vec<QueryPair>,
@@ -36,7 +44,7 @@ pub enum Wealth {
         #[arg(value_enum)]
         kind: UserPart,
         #[arg(long)]
-        plan_index: Option<u64>,
+        plan_index: Option<String>,
         #[arg(long = "query", short)]
         params: Vec<QueryPair>,
     },
@@ -57,6 +65,7 @@ pub enum Wealth {
 pub enum FundPart {
     Info,
     PriceHistory,
+    #[value(alias = "dca")]
     DcaHistory,
     TradingStatus,
 }
@@ -64,11 +73,14 @@ pub enum FundPart {
 #[derive(Clone, Copy, ValueEnum)]
 pub enum UserPart {
     Positions,
+    #[value(alias = "pending")]
     InFlight,
     Pnl,
     PnlHistory,
     Tvl,
     FundDetails,
+    SubscriptionDetails,
+    #[value(alias = "recurring")]
     RecurringBuys,
     RecurringExecutions,
 }
@@ -145,12 +157,64 @@ pub struct LocalWrite {
     keystore: Option<PathBuf>,
 }
 
+fn reject_query(params: &[QueryPair], endpoint: &str) -> Result<()> {
+    if !params.is_empty() {
+        return Err(invalid(format!("{endpoint} does not accept --query")));
+    }
+    Ok(())
+}
+
+fn validate_rfq(body: &Value) -> Result<()> {
+    let field = |key: &str| body[key].as_str().map(str::trim).unwrap_or_default();
+    let side = field("side");
+    if !side.eq_ignore_ascii_case("buy") && !side.eq_ignore_ascii_case("sell") {
+        return Err(invalid("RFQ side must be buy or sell"));
+    }
+    let owner = field("owner");
+    if !owner
+        .strip_prefix("0x")
+        .or_else(|| owner.strip_prefix("0X"))
+        .is_some_and(|hex| hex.len() == 40 && hex.parse::<Address>().is_ok())
+    {
+        return Err(invalid("RFQ owner must be an EVM address"));
+    }
+    let amount = field("payAmount");
+    if !amount.bytes().all(|b| b.is_ascii_digit()) || amount.trim_start_matches('0').is_empty() {
+        return Err(invalid(
+            "RFQ payAmount must be a positive integer decimal string",
+        ));
+    }
+    Ok(())
+}
+
 pub async fn wealth(config: NetworkConfig, command: Wealth) -> Result<Value> {
     let client = WealthClient::new(config.clone())?;
     match command {
-        Wealth::Funds { params } => client.funds_json(&query(&params)).await,
-        Wealth::Markets { params } => client.markets_json(&query(&params)).await,
+        Wealth::Health { params } => {
+            reject_query(&params, "health")?;
+            client.health().await
+        }
+        Wealth::LegacyFundInfo { params } => match params.as_slice() {
+            [QueryPair(key, id)] if key == "fundId" && !id.is_empty() => {
+                client.legacy_assets(Some(id), &[]).await
+            }
+            _ => Err(invalid("legacy-fund-info requires --query fundId=ID")),
+        },
+        Wealth::Funds { params } => {
+            reject_query(&params, "funds")?;
+            client.funds_json(&[]).await
+        }
+        Wealth::Markets { params } => {
+            reject_query(&params, "markets")?;
+            client.markets_json(&[]).await
+        }
         Wealth::Fund { id, kind, params } => {
+            if matches!(kind, FundPart::Info | FundPart::TradingStatus) {
+                reject_query(
+                    &params,
+                    kind.to_possible_value().expect("enum value").get_name(),
+                )?;
+            }
             let kind = match kind {
                 FundPart::Info => FundQuery::Info,
                 FundPart::PriceHistory => FundQuery::PriceHistory,
@@ -165,7 +229,22 @@ pub async fn wealth(config: NetworkConfig, command: Wealth) -> Result<Value> {
             plan_index,
             params,
         } => {
+            if matches!(
+                kind,
+                UserPart::Positions | UserPart::InFlight | UserPart::Pnl | UserPart::Tvl
+            ) {
+                reject_query(
+                    &params,
+                    kind.to_possible_value().expect("enum value").get_name(),
+                )?;
+            }
+            if plan_index.is_some() && !matches!(kind, UserPart::RecurringExecutions) {
+                return Err(invalid(
+                    "--plan-index is only supported for recurring-executions",
+                ));
+            }
             let kind = match kind {
+                UserPart::SubscriptionDetails => UserQuery::SubscriptionDetails,
                 UserPart::Positions => UserQuery::Positions,
                 UserPart::InFlight => UserQuery::InFlight,
                 UserPart::Pnl => UserQuery::Pnl,
@@ -173,17 +252,23 @@ pub async fn wealth(config: NetworkConfig, command: Wealth) -> Result<Value> {
                 UserPart::Tvl => UserQuery::Tvl,
                 UserPart::FundDetails => UserQuery::FundDetails,
                 UserPart::RecurringBuys => UserQuery::RecurringBuys,
-                UserPart::RecurringExecutions => UserQuery::RecurringExecutions(
-                    plan_index.ok_or_else(|| invalid("provide --plan-index"))?,
-                ),
+                UserPart::RecurringExecutions => {
+                    return client
+                        .recurring_executions_by_index(
+                            owner,
+                            plan_index
+                                .as_deref()
+                                .ok_or_else(|| invalid("provide --plan-index"))?,
+                            &query(&params),
+                        )
+                        .await;
+                }
             };
             client.user_json(owner, kind, &query(&params)).await
         }
         Wealth::Rfq { id, file, dry_run } => {
             let body: Value = load(&file)?;
-            if !body.is_object() {
-                return Err(invalid("quote request must be a JSON object"));
-            }
+            validate_rfq(&body)?;
             if dry_run {
                 return Ok(
                     json!({"status":"preview","network":config.network(),"fund":id,"request":body}),

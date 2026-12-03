@@ -6,6 +6,8 @@ interface IWealthVault {
     function getNextDepositRequestId() external view returns (uint256);
     function getUserDepositIds(address user) external view returns (uint256[] memory);
     function balanceOf(address account) external view returns (uint256);
+    function name() external view returns (string memory);
+    function eip712Domain() external view returns (bytes1 fields, string memory name, string memory version, uint256 chainId, address verifyingContract, bytes32 salt, uint256[] memory extensions);
     function DOMAIN_SEPARATOR() external view returns (bytes32);
     function nonces(address owner) external view returns (uint256);
     function requestDeposit(uint256 assets, address receiver, bytes32 builderFeeData, bytes32 referral) external;
@@ -19,6 +21,8 @@ interface IWealthVault {
 
 interface IWealthAsset {
     function approve(address spender, uint256 amount) external returns (bool);
+    function name() external view returns (string memory);
+    function eip712Domain() external view returns (bytes1 fields, string memory name, string memory version, uint256 chainId, address verifyingContract, bytes32 salt, uint256[] memory extensions);
     function DOMAIN_SEPARATOR() external view returns (bytes32);
     function nonces(address owner) external view returns (uint256);
 }

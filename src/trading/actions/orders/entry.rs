@@ -13,7 +13,7 @@ use crate::{
 };
 
 pub(in crate::trading) fn new_id() -> String {
-    uuid::Uuid::new_v4().to_simple().to_string()
+    uuid::Uuid::new_v4().simple().to_string()
 }
 
 /// A single logical order. Cloning preserves its client ID.

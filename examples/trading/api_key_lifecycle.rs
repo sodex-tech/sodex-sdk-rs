@@ -164,8 +164,8 @@ async fn delegated_trade(mut args: impl Iterator<Item = String>) -> common::Resu
     use sodex_sdk::trading::trader::{Order, OrderRef, Side};
     let t = common::orders::AccountMarket::parse(&mut args)?;
     let name: String = arg(&mut args, "API key name")?;
-    let price = arg(&mut args, "post-only buy price")?;
-    let qty = arg(&mut args, "quantity")?;
+    let price = common::decimal_arg(&mut args, "post-only buy price")?;
+    let qty = common::decimal_arg(&mut args, "quantity")?;
     let options = common::WriteOptions::parse(args)?;
     let client = TradingClient::testnet()?;
     let instrument = client.instrument(t.market, &t.symbol).await?;

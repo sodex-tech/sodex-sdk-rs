@@ -38,6 +38,12 @@ pub struct HistoryQuery<'a> {
     pub start_time: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_time: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_twaps: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_dcas: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_funds: Option<bool>,
 }
 
 impl TradingClient {
@@ -101,15 +107,15 @@ impl TradingClient {
             } else {
                 ErrorKind::BusinessRejected
             };
-            return Err(transport::gateway_http_error(response, kind).await);
+            return Err(transport::gateway_http_error(
+                response,
+                kind,
+                self.config.max_response_bytes(),
+            )
+            .await);
         }
-        let envelope: Value = response.json().await.map_err(|error| {
-            if error.is_decode() {
-                Error::new(ErrorKind::DecodeFailed, "invalid trading response JSON")
-            } else {
-                transport::read_error(error)
-            }
-        })?;
+        let mut envelope =
+            transport::read_json_bounded(response, self.config.max_response_bytes(), None).await?;
         let code = envelope
             .get("code")
             .and_then(Value::as_i64)
@@ -129,7 +135,7 @@ impl TradingClient {
                 format!("trading code {code}: {message}"),
             ));
         }
-        let data = envelope.get("data").cloned().ok_or_else(|| {
+        let data = envelope.get_mut("data").map(Value::take).ok_or_else(|| {
             Error::new(ErrorKind::DecodeFailed, "trading response is missing data")
         })?;
         serde_json::from_value(data).map_err(|error| {
@@ -141,17 +147,34 @@ impl TradingClient {
     }
 }
 
-fn history_pairs<'a>(query: &HistoryQuery<'a>) -> Vec<(&'static str, String)> {
-    [
-        ("accountID", query.account_id.map(|v| v.to_string())),
-        ("symbol", query.symbol.map(str::to_owned)),
-        ("limit", query.limit.map(|v| v.to_string())),
-        ("startTime", query.start_time.map(|v| v.to_string())),
-        ("endTime", query.end_time.map(|v| v.to_string())),
-    ]
-    .into_iter()
-    .filter_map(|(key, value)| value.map(|value| (key, value)))
-    .collect()
+impl HistoryQuery<'_> {
+    fn params(&self, order_history: Option<Market>) -> Vec<(&'static str, String)> {
+        let mut params: Vec<_> = [
+            ("accountID", self.account_id.map(|v| v.to_string())),
+            ("symbol", self.symbol.map(str::to_owned)),
+            ("limit", self.limit.map(|v| v.to_string())),
+            ("startTime", self.start_time.map(|v| v.to_string())),
+            ("endTime", self.end_time.map(|v| v.to_string())),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| value.map(|value| (key, value)))
+        .collect();
+        if let Some(market) = order_history {
+            params.extend(
+                [
+                    ("includeTwaps", self.include_twaps),
+                    ("includeDcas", self.include_dcas),
+                    (
+                        "includeFunds",
+                        self.include_funds.filter(|_| market == Market::Spot),
+                    ),
+                ]
+                .into_iter()
+                .filter_map(|(key, value)| value.map(|value| (key, value.to_string()))),
+            );
+        }
+        params
+    }
 }
 
 fn perps_only() -> Error {

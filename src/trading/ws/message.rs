@@ -14,6 +14,7 @@ use serde_json::Value;
 
 /// A decoded push payload. Related single-market and all-market channels share the same element types.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum StreamData {
     Tickers(Vec<WsTicker>),
     MiniTickers(Vec<WsMiniTicker>),
@@ -67,9 +68,7 @@ impl StreamData {
             ("l2Book" | "l4Book", _) if kind == "snapshot" => {
                 Self::DepthSnapshot(parse(data, channel)?)
             }
-            ("l2Book" | "l4Book", _) if kind == "update" => {
-                Self::DepthUpdate(parse(data, channel)?)
-            }
+            ("l4Book", _) if kind == "update" => Self::DepthUpdate(parse(data, channel)?),
             ("candle", _) => Self::Candle(parse(data, channel)?),
             ("trade", _) => Self::Trades(parse(data, channel)?),
             ("accountState", Spot) => Self::SpotAccountState(parse(data, channel)?),
@@ -91,6 +90,7 @@ impl StreamData {
 /// A stream event with its original gateway payload.
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Event {
     Connected,
     Disconnected {
@@ -113,6 +113,7 @@ pub enum Event {
 
 /// A stream event decoded for the subscription's market.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum TypedEvent {
     Connected,
     Disconnected {

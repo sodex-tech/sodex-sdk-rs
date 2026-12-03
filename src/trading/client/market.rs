@@ -1,4 +1,4 @@
-use super::{HistoryQuery, TradingClient, history_pairs, perps_only};
+use super::{HistoryQuery, TradingClient, perps_only};
 
 use crate::trading::models::rest::market::{
     self as model, OrderBook, PerpsSymbol, SpotSymbol, Symbol,
@@ -77,8 +77,7 @@ impl TradingClient {
         interval: &str,
         history: &HistoryQuery<'_>,
     ) -> Result<Value> {
-        let history = history_pairs(history);
-        let mut query = history;
+        let mut query = history.params(None);
         query.push(("interval", interval.to_owned()));
         self.get_market(market, &["markets", symbol, "klines"], &query)
             .await
@@ -212,8 +211,25 @@ impl TradingClient {
         )
     }
 
+    /// Query the symbol directly, then search the full catalog if the gateway reports a miss.
     pub async fn resolve_symbol(&self, market: Market, name: &str) -> Result<Symbol> {
-        let symbols = self.symbols(market).await?;
+        let targeted: Result<Vec<Symbol>> = self
+            .get_market(market, &["markets", "symbols"], &[("symbol", name)])
+            .await;
+        let symbols = match targeted {
+            Ok(symbols) if symbols.is_empty() => self.symbols(market).await?,
+            Ok(symbols) => symbols,
+            Err(err)
+                if err.kind == ErrorKind::BusinessRejected
+                    && err
+                        .message
+                        .to_ascii_lowercase()
+                        .contains("symbol not found") =>
+            {
+                self.symbols(market).await?
+            }
+            Err(err) => return Err(err),
+        };
         symbols
             .into_iter()
             .find(|symbol| symbol.name.eq_ignore_ascii_case(name))

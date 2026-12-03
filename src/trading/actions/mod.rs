@@ -1,6 +1,6 @@
-use crate::{Market, Network, Result};
+use crate::{Decimal, Market, Network, Result};
 
-use serde::Serialize;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 
 pub(super) mod authorization;
@@ -78,11 +78,14 @@ fn prepare(
     action: ActionKind,
     account: u64,
     body: &impl Serialize,
-    reference: Option<String>,
 ) -> Result<PreparedAction> {
     validate_account(account)?;
     let fields = serde_json::to_value(body).map_err(|e| invalid(e.to_string()))?;
-    let reference = reference.unwrap_or_else(|| format!("{}:{account}", action.name()));
+    let reference = match &action {
+        ActionKind::ModifyOrder(target) => target.value(),
+        ActionKind::CancelDcaOrder(id) | ActionKind::CancelTwapOrder(id) => id.to_string(),
+        _ => format!("{}:{account}", action.name()),
+    };
     PreparedAction::new(
         network,
         market,
@@ -101,6 +104,18 @@ fn perps(market: Market) -> Result<()> {
     }
 }
 
+fn validate_wire_decimal(value: Decimal, field: &str) -> Result<()> {
+    let normalized = value.normalize();
+    if normalized.scale() > 18
+        || normalized.trunc().abs() > Decimal::from(1_000_000_000_000_000_000i64)
+    {
+        return Err(invalid(format!(
+            "{field} exceeds gateway decimal bounds (18 fractional digits, absolute integer part at most 10^18)"
+        )));
+    }
+    Ok(())
+}
+
 // Signing uses normalized decimal strings.
 fn decimal<S: serde::Serializer>(
     value: &crate::Decimal,
@@ -117,4 +132,34 @@ fn optional_decimal<S: serde::Serializer>(
         Some(value) => decimal(value, serializer),
         None => serializer.serialize_none(),
     }
+}
+
+/// Capture the original decimal text from a signing request, including JSON numbers.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum DecimalInput {
+    Text(String),
+    Number(serde_json::Number),
+}
+
+impl DecimalInput {
+    fn exact<E: serde::de::Error>(self) -> std::result::Result<crate::Decimal, E> {
+        let text = match &self {
+            Self::Text(s) => s.trim(),
+            Self::Number(n) => n.as_str(),
+        };
+        crate::Decimal::from_str_exact(text).map_err(E::custom)
+    }
+}
+
+fn exact_decimal<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<crate::Decimal, D::Error> {
+    DecimalInput::deserialize(d)?.exact()
+}
+
+fn optional_exact_decimal<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<crate::Decimal>, D::Error> {
+    Option::<DecimalInput>::deserialize(d)?
+        .map(DecimalInput::exact)
+        .transpose()
 }

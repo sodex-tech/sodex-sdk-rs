@@ -18,10 +18,10 @@ async fn main() -> common::Result {
     let symbol: String = common::arg(&mut args, "symbol")?;
     let owner = common::arg(&mut args, "owner")?;
     let account = common::arg(&mut args, "account")?;
-    let price = common::arg(&mut args, "buy entry price")?;
-    let qty = common::arg(&mut args, "quantity")?;
-    let tp = common::arg(&mut args, "take profit trigger and limit")?;
-    let sl = common::arg(&mut args, "stop loss market trigger")?;
+    let price = common::decimal_arg(&mut args, "buy entry price")?;
+    let qty = common::decimal_arg(&mut args, "quantity")?;
+    let tp = common::decimal_arg(&mut args, "take profit trigger and limit")?;
+    let sl = common::decimal_arg(&mut args, "stop loss market trigger")?;
     if !(sl < price && price < tp) {
         return Err("long bracket expects stop loss < entry < take profit".into());
     }

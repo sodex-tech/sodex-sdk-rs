@@ -101,8 +101,8 @@ async fn main() -> common::Result {
             let account = common::arg(&mut args, "account ID")?;
             let symbol: String = common::arg(&mut args, "spot symbol")?;
             let token = common::arg(&mut args, "ValueChain base asset token, zero for native")?;
-            let quantity = common::arg(&mut args, "base quantity")?;
-            let price = common::arg(&mut args, "maximum buy price")?;
+            let quantity = common::decimal_arg(&mut args, "base quantity")?;
+            let price = common::decimal_arg(&mut args, "maximum buy price")?;
             let options = common::WriteOptions::parse(args)?;
             let client_id = format!("buy-{}", common::millis()?);
             evm.check_chain_id().await?;
@@ -237,7 +237,7 @@ async fn main() -> common::Result {
         evm.decimals(*token).await?
     };
     let net = order.executed_qty - fees;
-    let amount = transferable(net, available, coin.precision.min(decimals))?;
+    let amount = transferable(net, available, coin.precision.min(u32::from(decimals)))?;
     let id = common::millis()?;
     let transfer = Transfer {
         id,
@@ -387,8 +387,8 @@ impl TransferProgress<'_> {
     }
 }
 
-fn transferable(net: Decimal, available: Decimal, precision: u8) -> common::Result<Decimal> {
-    let amount = net.min(available).trunc_with_scale(u32::from(precision));
+fn transferable(net: Decimal, available: Decimal, precision: u32) -> common::Result<Decimal> {
+    let amount = net.min(available).trunc_with_scale(precision);
     if amount <= Decimal::ZERO {
         return Err("no transferable net fill".into());
     }

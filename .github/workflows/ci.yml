@@ -3,11 +3,22 @@ name: Rust workspace
 on:
   push:
   pull_request:
+  schedule:
+    - cron: "0 4 * * 1"
 
 permissions:
   contents: read
 
 jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
+          arguments: --locked --workspace --all-features
+
   test:
     runs-on: ubuntu-latest
     steps:
@@ -30,3 +41,28 @@ jobs:
           cargo +1.94.1 run --locked -p sodex-sdk --no-default-features --example batch_prepare
           cargo +1.94.1 run --locked -p sodex-sdk --no-default-features --example error_handling
           cargo +1.94.1 run --locked -p sodex-sdk --no-default-features --example passive_quote
+      - name: Verify release packages
+        run: |
+          cargo +1.94.1 package --locked --list -p sodex-sdk > "$RUNNER_TEMP/sdk-files"
+          for file in abi/WealthVault.sol skills/sodex/SKILL.md LICENSE README.md examples/trading/sign_order.rs; do
+            grep -Fxq "$file" "$RUNNER_TEMP/sdk-files"
+          done
+          cargo +1.94.1 package --locked --list -p sodex-cli > "$RUNNER_TEMP/cli-files"
+          for file in LICENSE OUTPUT.md README.md src/main.rs tests/fixtures/testnet-perps-symbols.json; do
+            grep -Fxq "$file" "$RUNNER_TEMP/cli-files"
+          done
+          # Stage the SDK in Cargo's temporary registry for the CLI dependency.
+          cargo +1.94.1 package --locked --no-verify -p sodex-sdk -p sodex-cli
+          unpacked="$RUNNER_TEMP/unpacked"
+          mkdir -p "$unpacked"
+          for archive in target/package/sodex-{sdk,cli}-*.crate; do
+            tar -xzf "$archive" -C "$unpacked"
+          done
+          # Reuse the CI lockfile with the two packaged crates as local members.
+          cp Cargo.lock "$unpacked/"
+          cd "$unpacked"
+          printf '[workspace]\nmembers = ["sodex-sdk-*", "sodex-cli-*"]\nresolver = "3"\n' > Cargo.toml
+          sdk=(sodex-sdk-*)
+          cli=(sodex-cli-*/Cargo.toml)
+          cargo +1.94.1 test --offline --locked --manifest-path "${cli[0]}" \
+            --config "patch.crates-io.sodex-sdk.path=\"${sdk[0]}\"" --test commands

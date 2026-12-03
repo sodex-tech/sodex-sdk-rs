@@ -76,11 +76,11 @@ impl RelayerClient {
     }
 }
 
-fn result(envelope: Value, reference: Option<&str>) -> Result<Value> {
+fn result(mut envelope: Value, reference: Option<&str>) -> Result<Value> {
     match envelope["status"].as_str() {
         Some("1") => envelope
-            .get("result")
-            .cloned()
+            .get_mut("result")
+            .map(Value::take)
             .ok_or_else(|| indeterminate(reference, "Relayer response is missing result")),
         Some("500") if reference.is_none() => Err(Error::new(
             ErrorKind::ConnectionFailed,

@@ -107,29 +107,27 @@ impl WealthClient {
         kind: UserQuery,
         query: &[(&str, &str)],
     ) -> Result<Value> {
-        let owner = owner.to_string();
-        let plan = match kind {
-            UserQuery::RecurringExecutions(index) => index.to_string(),
-            _ => String::new(),
+        let endpoint = match kind {
+            UserQuery::Positions => "positions",
+            UserQuery::InFlight => "in-flight",
+            UserQuery::Pnl => "pnl",
+            UserQuery::PnlHistory => "pnl-history",
+            UserQuery::Tvl => "tvl",
+            UserQuery::FundDetails => "fund-details",
+            UserQuery::SubscriptionDetails => "subscription-details",
+            UserQuery::RecurringBuys => "recurring-buys",
+            UserQuery::RecurringExecutions(index) => {
+                return self
+                    .recurring_executions_by_index(owner, &index.to_string(), query)
+                    .await;
+            }
         };
-        let executions = ["recurring-buys", &plan, "executions"];
-        let mut path = vec!["users", &owner];
-        path.extend_from_slice(match kind {
-            UserQuery::Positions => &["positions"],
-            UserQuery::InFlight => &["in-flight"],
-            UserQuery::Pnl => &["pnl"],
-            UserQuery::PnlHistory => &["pnl-history"],
-            UserQuery::Tvl => &["tvl"],
-            UserQuery::FundDetails => &["fund-details"],
-            UserQuery::SubscriptionDetails => &["subscription-details"],
-            UserQuery::RecurringBuys => &["recurring-buys"],
-            UserQuery::RecurringExecutions(_) => &executions,
-        });
-        self.get(&path, &query).await
+        self.get(&["users", &owner.to_string(), endpoint], &query)
+            .await
     }
 
     pub async fn fund_summaries(&self, query: &[(&str, &str)]) -> Result<Vec<types::FundSummary>> {
-        decode_data(self.funds_json(query).await?)
+        Ok(decode_data::<Option<Vec<_>>>(self.funds_json(query).await?)?.unwrap_or_default())
     }
 
     pub async fn market_quotes(&self, query: &[(&str, &str)]) -> Result<types::Markets> {
@@ -228,8 +226,49 @@ impl WealthClient {
         plan_index: u64,
         query: &[(&str, &str)],
     ) -> Result<types::RecurringBuyExecutions> {
+        self.user_recurring_executions_by_index(owner, &plan_index.to_string(), query)
+            .await
+    }
+
+    /// Read executions using the gateway's opaque plan index, preserving its spelling.
+    pub async fn recurring_executions_by_index(
+        &self,
+        owner: Address,
+        plan_index: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Value> {
+        if plan_index.trim().is_empty()
+            || matches!(plan_index, "." | "..")
+            || plan_index.contains(['/', '\\', '?', '#'])
+            || plan_index.chars().any(char::is_control)
+        {
+            return Err(crate::Error::new(
+                crate::ErrorKind::InvalidInput,
+                "plan index must be a non-empty URL path segment",
+            ));
+        }
+        self.get(
+            &[
+                "users",
+                &owner.to_string(),
+                "recurring-buys",
+                plan_index,
+                "executions",
+            ],
+            &query,
+        )
+        .await
+    }
+
+    /// Decode executions without narrowing the plan index to a machine integer.
+    pub async fn user_recurring_executions_by_index(
+        &self,
+        owner: Address,
+        plan_index: &str,
+        query: &[(&str, &str)],
+    ) -> Result<types::RecurringBuyExecutions> {
         decode_data(
-            self.user_json(owner, UserQuery::RecurringExecutions(plan_index), query)
+            self.recurring_executions_by_index(owner, plan_index, query)
                 .await?,
         )
     }

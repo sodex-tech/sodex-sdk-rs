@@ -458,3 +458,137 @@ fn scaled_inputs_match_reference_payload_hashes_and_exchange_digests() {
         assert_eq!(action.digest(nonce).to_string(), case["digest"], "{name}");
     }
 }
+
+#[test]
+fn signed_actions_enforce_normalized_gateway_decimal_bounds() {
+    use sodex_sdk::{
+        Decimal,
+        trading::advanced::{AdvancedAction, Collateral, Margin, ModifyStop},
+    };
+    let prepare = |action: AdvancedAction| action.prepare(Network::Testnet, Market::Perps);
+    for (value, valid) in [
+        ("-1000000000000000000.9", true),
+        ("1000000000000000001", false),
+        ("-1000000000000000001", false),
+        ("0.0000000000000000010", true),
+        ("-0.0000000000000000001", false),
+    ] {
+        let amount = Decimal::from_str_exact(value).unwrap();
+        assert_eq!(
+            prepare(AdvancedAction::Margin(Margin {
+                account_id: 1,
+                symbol_id: 2,
+                amount
+            }))
+            .is_ok(),
+            valid,
+            "{value}"
+        );
+        assert_eq!(
+            prepare(AdvancedAction::Collateral(Collateral {
+                account_id: 1,
+                coin_id: 2,
+                amount
+            }))
+            .is_ok(),
+            valid,
+            "{value}"
+        );
+        assert_eq!(
+            prepare(AdvancedAction::ModifyStop(ModifyStop {
+                account_id: 1,
+                symbol_id: 2,
+                order_id: Some(3),
+                cl_ord_id: None,
+                price: None,
+                quantity: None,
+                stop_price: Some(amount.abs())
+            }))
+            .is_ok(),
+            valid,
+            "{value}"
+        );
+    }
+    assert!(
+        prepare(AdvancedAction::Collateral(Collateral {
+            account_id: 1,
+            coin_id: 0,
+            amount: Decimal::ONE
+        }))
+        .is_err()
+    );
+}
+
+#[test]
+fn order_and_strategy_wire_fields_reject_excess_scale_with_permissive_metadata() {
+    use sodex_sdk::{
+        Decimal, ErrorKind,
+        trading::{
+            advanced::{AdvancedAction, Dca, Twap},
+            signing::TimeInForce,
+        },
+    };
+    let mut symbol: Symbol = serde_json::from_str(include_str!("fixtures/symbol.json")).unwrap();
+    let fine = Decimal::new(1, 19);
+    symbol.tick_size = fine;
+    symbol.step_size = fine;
+    let quantity = Decimal::ONE + fine;
+    let price = Decimal::from(100) + fine;
+    for order in [
+        OrderKind::MarketFunds { funds: price },
+        OrderKind::MarketQuantity { quantity },
+        OrderKind::Limit {
+            price,
+            quantity: Decimal::ONE,
+            time_in_force: TimeInForce::Gtc,
+        },
+    ] {
+        let request = OrderRequest {
+            account_id: 1,
+            client_order_id: "wire-test".into(),
+            side: Side::Buy,
+            order,
+            reduce_only: false,
+        };
+        let error = request
+            .prepare(Network::Testnet, Market::Spot, &symbol)
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidInput);
+        assert!(error.message.contains("decimal bounds"), "{error}");
+    }
+    let twap = Twap {
+        account_id: 1,
+        symbol_id: 2,
+        side: 1,
+        quantity,
+        minutes: 5,
+        randomize: false,
+        reduce_only: None,
+    };
+    assert!(
+        AdvancedAction::StartTwap(twap)
+            .prepare(Network::Testnet, Market::Spot)
+            .is_err()
+    );
+    let dca: Dca = serde_json::from_value(serde_json::json!({"accountID":1,"symbolID":2,"side":1,"amount":"100","schedule":{"kind":"daily","hour":0},"randomize":false,"immediate":true})).unwrap();
+    for request in [
+        Dca {
+            amount: price,
+            ..dca.clone()
+        },
+        Dca {
+            min_price: Some(price),
+            ..dca.clone()
+        },
+        Dca {
+            max_price: Some(price),
+            ..dca
+        },
+    ] {
+        assert!(
+            AdvancedAction::StartDca(request)
+                .prepare(Network::Testnet, Market::Spot)
+                .is_err()
+        );
+    }
+}

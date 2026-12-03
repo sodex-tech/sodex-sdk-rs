@@ -22,7 +22,7 @@ async fn main() -> common::Result {
     };
     let owner: Address = common::arg(&mut args, "owner")?;
     let coin: String = common::arg(&mut args, "coin")?;
-    let amount: Decimal = common::arg(&mut args, "amount")?;
+    let amount: Decimal = common::decimal_arg(&mut args, "amount")?;
     let token: Option<Address> = if destination.is_none() {
         Some(common::arg(
             &mut args,

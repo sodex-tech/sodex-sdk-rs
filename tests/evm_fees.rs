@@ -16,8 +16,8 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use sodex_sdk::{
-    Network, NetworkConfig, U256,
-    evm::{ContractCall, EvmClient},
+    Address, B256, ErrorKind, Network, NetworkConfig, U256,
+    evm::{ContractCall, EvmClient, FeeCaps, FeeEstimate, PendingTransaction},
 };
 use std::{
     convert::Infallible,
@@ -28,22 +28,41 @@ use std::{
 };
 use tokio::net::TcpListener;
 
-#[tokio::test]
-async fn concurrent_calls_share_nonces_and_use_the_valuechain_tip() {
+type PausedDispatch = (PendingTransaction, tokio::sync::oneshot::Sender<()>);
+
+struct Rpc {
+    signed: Mutex<Vec<u64>>,
+    chain_checks: AtomicUsize,
+    nonce_reads: AtomicUsize,
+    pending_nonce: AtomicUsize,
+    pause: tokio::sync::mpsc::UnboundedSender<PausedDispatch>,
+    estimated: tokio::sync::Notify,
+}
+
+async fn test_rpc() -> (
+    EvmClient,
+    Arc<Rpc>,
+    tokio::sync::mpsc::UnboundedReceiver<PausedDispatch>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let network = Network::Testnet;
     let rpc = format!("http://{}", listener.local_addr().unwrap());
-    let signed = Arc::new(Mutex::new(Vec::new()));
-    let chain_checks = Arc::new(AtomicUsize::new(0));
-    let checks = chain_checks.clone();
-    let captured = signed.clone();
-    let server = tokio::spawn(async move {
+    let config = NetworkConfig::new(Network::Testnet).with_rpc(&rpc).unwrap();
+    let client = EvmClient::new(config).unwrap();
+    let (pause, paused) = tokio::sync::mpsc::unbounded_channel();
+    let state = Arc::new(Rpc {
+        signed: Default::default(),
+        chain_checks: Default::default(),
+        nonce_reads: Default::default(),
+        pending_nonce: Default::default(),
+        pause,
+        estimated: Default::default(),
+    });
+    let captured = state.clone();
+    tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
-            let checks = checks.clone();
             let captured = captured.clone();
             tokio::spawn(async move {
                 let handler = service_fn(move |request: Request<Incoming>| {
-                    let checks = checks.clone();
                     let captured = captured.clone();
                     async move {
                         let body = request.into_body().collect().await.unwrap().to_bytes();
@@ -67,11 +86,22 @@ async fn concurrent_calls_share_nonces_and_use_the_valuechain_tip() {
                         }
                         let result = match request["method"].as_str().unwrap() {
                             "eth_chainId" => {
-                                checks.fetch_add(1, Ordering::Relaxed);
+                                captured.chain_checks.fetch_add(1, Ordering::Relaxed);
                                 json!("0x21d45")
                             }
-                            "eth_getTransactionCount" => json!("0x0"),
-                            "eth_estimateGas" => json!("0x5208"),
+                            "eth_getTransactionCount" => {
+                                captured.nonce_reads.fetch_add(1, Ordering::Relaxed);
+                                json!(format!(
+                                    "{:#x}",
+                                    captured.pending_nonce.load(Ordering::Relaxed)
+                                ))
+                            }
+                            "eth_estimateGas" => {
+                                if request["params"][0]["value"] == "0x6" {
+                                    captured.estimated.notify_one();
+                                }
+                                json!("0x5208")
+                            }
                             "eth_maxPriorityFeePerGas" => json!("0xf4240"),
                             // Empty blocks make Alloy's default estimator select a 1 wei tip.
                             "eth_feeHistory" => json!({
@@ -87,7 +117,23 @@ async fn concurrent_calls_share_nonces_and_use_the_valuechain_tip() {
                                 assert_eq!(tx.chain_id(), Some(Network::Testnet.chain_id()));
                                 assert_eq!(tx.max_priority_fee_per_gas(), Some(1_000_000));
                                 assert_eq!(tx.max_fee_per_gas(), 3_000_000);
-                                captured.lock().unwrap().push(tx.nonce());
+                                captured.signed.lock().unwrap().push(tx.nonce());
+                                if tx.value() == U256::from(5) {
+                                    use alloy::consensus::transaction::SignerRecoverable;
+                                    let (resume, wait) = tokio::sync::oneshot::channel();
+                                    captured
+                                        .pause
+                                        .send((
+                                            PendingTransaction {
+                                                sender: tx.recover_signer().unwrap(),
+                                                nonce: tx.nonce(),
+                                                hash: *tx.tx_hash(),
+                                            },
+                                            resume,
+                                        ))
+                                        .unwrap();
+                                    let _ = wait.await;
+                                }
                                 if matches!(tx.value().to::<u64>(), 3 | 4) {
                                     let reason = if tx.value() == U256::from(3) {
                                         "insufficient funds for gas * price + value"
@@ -100,7 +146,7 @@ async fn concurrent_calls_share_nonces_and_use_the_valuechain_tip() {
                                     ))));
                                 }
                                 if tx.value() == U256::from(2) {
-                                    json!(sodex_sdk::B256::ZERO)
+                                    json!(B256::ZERO)
                                 } else {
                                     json!(tx.tx_hash())
                                 }
@@ -120,8 +166,14 @@ async fn concurrent_calls_share_nonces_and_use_the_valuechain_tip() {
         }
     });
 
-    let config = NetworkConfig::new(network).with_rpc(&rpc).unwrap();
-    let client = EvmClient::new(config).unwrap();
+    (client, state, paused)
+}
+
+#[tokio::test]
+async fn concurrent_calls_share_nonces_and_use_the_valuechain_tip() {
+    let (client, state, _paused) = test_rpc().await;
+    let signed = &state.signed;
+    let chain_checks = &state.chain_checks;
     let signer = PrivateKeySigner::from_slice(&[0x38; 32]).unwrap();
     let owner = signer.address();
     let call = ContractCall {
@@ -211,7 +263,6 @@ async fn concurrent_calls_share_nonces_and_use_the_valuechain_tip() {
         .await
         .unwrap();
     assert_eq!(signed.lock().unwrap().last(), Some(&0));
-    server.abort();
 }
 
 #[tokio::test]
@@ -224,4 +275,403 @@ async fn unavailable_rpc_is_a_connection_failure() {
     let error = client.check_chain_id().await.unwrap_err();
     assert_eq!(error.kind, sodex_sdk::ErrorKind::ConnectionFailed);
     assert_eq!(error.rpc_code, None);
+}
+
+fn transfer_call(from: Address, value: u64) -> ContractCall {
+    ContractCall {
+        from: Some(from),
+        to: from,
+        data: Default::default(),
+        value: U256::from(value),
+    }
+}
+
+fn raw_transaction(signer: &PrivateKeySigner, nonce: u64, value: u64) -> Vec<u8> {
+    use alloy::{
+        consensus::{SignableTransaction, TxEip1559},
+        eips::eip2718::Encodable2718,
+        signers::SignerSync,
+    };
+    let tx = TxEip1559 {
+        chain_id: Network::Testnet.chain_id(),
+        nonce,
+        value: U256::from(value),
+        to: signer.address().into(),
+        gas_limit: 21000,
+        max_fee_per_gas: 3_000_000,
+        max_priority_fee_per_gas: 1_000_000,
+        ..Default::default()
+    };
+    let sig = signer.sign_hash_sync(&tx.signature_hash()).unwrap();
+    TxEnvelope::from(tx.into_signed(sig)).encoded_2718()
+}
+
+#[tokio::test]
+async fn raw_broadcasts_coordinate_gaps_replacements_and_rejections_with_calls() {
+    let (client, rpc, mut paused) = test_rpc().await;
+    let signer = PrivateKeySigner::from_slice(&[0x38; 32]).unwrap();
+    let owner = signer.address();
+    let wallet = EthereumWallet::from(signer.clone());
+    let call = transfer_call(owner, 0);
+    let raw = raw_transaction(&signer, 8, 5);
+    let broadcast = tokio::spawn({
+        let client = client.clone();
+        async move { client.broadcast(&raw).await }
+    });
+    let (attempt, resume) = paused.recv().await.unwrap();
+    let concurrent = tokio::spawn({
+        let client = client.clone();
+        let wallet = wallet.clone();
+        async move { client.send_call(&transfer_call(owner, 6), wallet).await }
+    });
+    rpc.estimated.notified().await;
+    assert_eq!(client.evict_idle_senders().await, 0);
+    resume.send(()).unwrap();
+    assert_eq!(broadcast.await.unwrap().unwrap(), attempt.hash);
+    concurrent.await.unwrap().unwrap();
+
+    client
+        .broadcast(&raw_transaction(&signer, 8, 1))
+        .await
+        .unwrap();
+    for nonce in [30, 10] {
+        let error = client
+            .broadcast(&raw_transaction(&signer, nonce, 3))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::RpcRejected);
+    }
+    client.send_call(&call, wallet.clone()).await.unwrap();
+    assert_eq!(rpc.nonce_reads.load(Ordering::Relaxed), 1);
+    let ambiguous = client
+        .broadcast(&raw_transaction(&signer, 14, 4))
+        .await
+        .unwrap_err();
+    assert_eq!(ambiguous.kind, ErrorKind::SubmissionUnknown);
+    client.send_call(&call, wallet).await.unwrap();
+    assert_eq!(*rpc.signed.lock().unwrap(), [8, 9, 8, 30, 10, 10, 14, 15]);
+    let pending = client.pending_transactions(owner).await;
+    assert_eq!(pending.len(), 6);
+    assert!(
+        pending
+            .iter()
+            .any(|tx| Some(tx.hash.to_string()) == ambiguous.reference)
+    );
+}
+
+#[tokio::test]
+async fn cancelled_dispatch_is_recoverable_and_pins_the_nonce_until_reconciled() {
+    let (client, rpc, mut paused) = test_rpc().await;
+    let signer = PrivateKeySigner::from_slice(&[0x38; 32]).unwrap();
+    let owner = signer.address();
+    let wallet = EthereumWallet::from(signer);
+    let sending = tokio::spawn({
+        let client = client.clone();
+        let wallet = wallet.clone();
+        async move { client.send_call(&transfer_call(owner, 5), wallet).await }
+    });
+    let (attempt, resume) = paused.recv().await.unwrap();
+    sending.abort();
+    assert!(sending.await.unwrap_err().is_cancelled());
+    let _ = resume.send(());
+    assert_eq!(attempt.sender, owner);
+    assert_eq!(attempt.nonce, 0);
+    assert_eq!(client.pending_transactions(owner).await, [attempt]);
+    assert_eq!(client.evict_idle_senders().await, 0);
+    let hash = client
+        .send_call(&transfer_call(owner, 0), wallet)
+        .await
+        .unwrap();
+    let next = PendingTransaction {
+        sender: owner,
+        nonce: 1,
+        hash,
+    };
+    assert!(client.pending_transactions(owner).await.contains(&next));
+    client.acknowledge_transaction(owner, hash).await;
+    assert_eq!(client.evict_idle_senders().await, 0);
+    client.acknowledge_transaction(owner, attempt.hash).await;
+    rpc.pending_nonce.store(2, Ordering::Relaxed);
+    assert_eq!(client.evict_idle_senders().await, 1);
+    assert!(client.pending_transactions(owner).await.is_empty());
+    assert_eq!(client.evict_idle_senders().await, 0);
+}
+
+#[tokio::test]
+async fn preparing_reserves_the_nonce_without_dispatch() {
+    let (client, rpc, _) = test_rpc().await;
+    let signer = PrivateKeySigner::from_slice(&[0x38; 32]).unwrap();
+    let owner = signer.address();
+    let wallet = EthereumWallet::from(signer);
+    let call = transfer_call(owner, 0);
+    let signed = client
+        .prepare_signed_call(wallet.clone(), owner, &call, FeeCaps::default())
+        .await
+        .unwrap();
+    assert_eq!(signed.preview.nonce, 0);
+    assert_eq!(signed.preview.from, owner);
+    assert!(rpc.signed.lock().unwrap().is_empty());
+    assert_eq!(client.evict_idle_senders().await, 0);
+    client.send_call(&call, wallet.clone()).await.unwrap();
+    assert_eq!(
+        client.broadcast(&signed.bytes).await.unwrap(),
+        signed.preview.hash
+    );
+    client.send_call(&call, wallet).await.unwrap();
+    assert_eq!(*rpc.signed.lock().unwrap(), [1, 0, 2]);
+    rpc.pending_nonce.store(3, Ordering::Relaxed);
+    for tx in client.pending_transactions(owner).await {
+        client.acknowledge_transaction(owner, tx.hash).await;
+    }
+    assert_eq!(client.evict_idle_senders().await, 1);
+}
+
+#[tokio::test]
+async fn fee_caps_are_checked_before_reserving_or_signing() {
+    use alloy::{consensus::SignableTransaction, network::TxSigner, primitives::Signature};
+    struct CountingSigner(PrivateKeySigner, Arc<AtomicUsize>);
+    #[async_trait::async_trait]
+    impl TxSigner<Signature> for CountingSigner {
+        fn address(&self) -> Address {
+            self.0.address()
+        }
+        async fn sign_transaction(
+            &self,
+            tx: &mut dyn SignableTransaction<Signature>,
+        ) -> alloy::signers::Result<Signature> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.sign_transaction(tx).await
+        }
+    }
+    let (client, rpc, _) = test_rpc().await;
+    let signer = PrivateKeySigner::from_slice(&[0x38; 32]).unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    let owner = signer.address();
+    let wallet = EthereumWallet::new(CountingSigner(signer, count.clone()));
+    let call = transfer_call(owner, 0);
+    let fees = client.estimate_call_fees(owner, &call).await.unwrap();
+    assert_eq!(
+        fees,
+        FeeEstimate {
+            gas_limit: 21_000,
+            max_fee_per_gas: 3_000_000,
+            max_priority_fee_per_gas: 1_000_000,
+            max_total_fee: 63_000_000_000,
+        }
+    );
+    for cap in [
+        FeeCaps::default().with_max_fee_per_gas(fees.max_fee_per_gas - 1),
+        FeeCaps::default().with_max_priority_fee_per_gas(fees.max_priority_fee_per_gas - 1),
+        FeeCaps::default().with_max_total_fee(fees.max_total_fee - 1),
+    ] {
+        let error = client
+            .send_call_with_caps(wallet.clone(), owner, &call, cap)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidInput);
+        assert!(error.message.contains("exceeds cap"));
+    }
+    assert_eq!(rpc.nonce_reads.load(Ordering::Relaxed), 0);
+    assert_eq!(count.load(Ordering::Relaxed), 0);
+    client
+        .send_call_with_caps(
+            wallet,
+            owner,
+            &call,
+            FeeCaps::default().with_max_total_fee(fees.max_total_fee),
+        )
+        .await
+        .unwrap();
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn only_unbroadcast_or_explicitly_rejected_low_reservations_are_reused() {
+    for (value, expected_next) in [(0, 0), (1, 0), (3, 0), (4, 2)] {
+        let (client, rpc, _) = test_rpc().await;
+        let signer = PrivateKeySigner::from_slice(&[0x38; 32]).unwrap();
+        let sender = signer.address();
+        let wallet = EthereumWallet::from(signer);
+        let call = transfer_call(sender, 0);
+        let reserved = client
+            .prepare_signed_call(
+                wallet.clone(),
+                sender,
+                &transfer_call(sender, value),
+                FeeCaps::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reserved.preview.nonce, 0);
+        client.send_call(&call, wallet.clone()).await.unwrap();
+        assert_eq!(*rpc.signed.lock().unwrap(), [1]);
+        match value {
+            0 => assert!(
+                client
+                    .discard_reservation(sender, reserved.preview.hash)
+                    .await
+            ),
+            1 => {
+                client
+                    .acknowledge_transaction(sender, reserved.preview.hash)
+                    .await
+            }
+            _ => {
+                let err = client.broadcast(&reserved.bytes).await.unwrap_err();
+                assert_eq!(
+                    err.kind,
+                    if value == 3 {
+                        ErrorKind::RpcRejected
+                    } else {
+                        ErrorKind::SubmissionUnknown
+                    }
+                );
+            }
+        }
+        assert!(
+            !client
+                .discard_reservation(sender, reserved.preview.hash)
+                .await
+        );
+        client.send_call(&call, wallet).await.unwrap();
+        assert_eq!(rpc.signed.lock().unwrap().last(), Some(&expected_next));
+    }
+}
+
+#[tokio::test]
+async fn idle_floor_survives_until_the_rpc_pending_count_catches_up() {
+    let (client, rpc, _) = test_rpc().await;
+    let signer = PrivateKeySigner::from_slice(&[0x38; 32]).unwrap();
+    let sender = signer.address();
+    let wallet = EthereumWallet::from(signer);
+    for nonce in 0..2 {
+        let hash = client
+            .send_call(&transfer_call(sender, 0), wallet.clone())
+            .await
+            .unwrap();
+        assert_eq!(rpc.signed.lock().unwrap().last(), Some(&nonce));
+        client.acknowledge_transaction(sender, hash).await;
+        assert_eq!(client.evict_idle_senders().await, 0);
+    }
+    rpc.pending_nonce.store(2, Ordering::Relaxed);
+    assert_eq!(client.evict_idle_senders().await, 1);
+    assert_eq!(client.evict_idle_senders().await, 0);
+}
+
+#[tokio::test]
+async fn extreme_rpc_fees_fail_before_signing() {
+    use alloy::{providers::ProviderBuilder, transports::mock::Asserter};
+    let signer = PrivateKeySigner::from_slice(&[0x38; 32]).unwrap();
+    let sender = signer.address();
+    let wallet = EthereumWallet::from(signer);
+    let max = format!("{:#x}", u128::MAX);
+    for (base, reward, tip) in [
+        (max.as_str(), "0x1", "0x1"),
+        ("0x1", &max, "0x1"),
+        ("0x1", "0x1", &max),
+    ] {
+        for send in [false, true] {
+            let rpc = Asserter::new();
+            rpc.push_success(&"0x21d45");
+            rpc.push_success(&json!({
+                "oldestBlock":"0x1", "baseFeePerGas":[base,base,base],
+                "gasUsedRatio":[0.5,0.5], "reward":[[reward],[reward]]
+            }));
+            rpc.push_success(&tip);
+            let client = EvmClient::with_provider(
+                NetworkConfig::new(Network::Testnet),
+                ProviderBuilder::new().connect_mocked_client(rpc),
+            );
+            let call = transfer_call(sender, 0);
+            let error = if send {
+                client
+                    .send_call_with_caps(wallet.clone(), sender, &call, FeeCaps::default())
+                    .await
+                    .unwrap_err()
+            } else {
+                client.estimate_call_fees(sender, &call).await.unwrap_err()
+            };
+            assert_eq!(error.kind, ErrorKind::InvalidInput);
+        }
+    }
+}
+
+#[tokio::test]
+async fn http_rpc_rejects_responses_above_the_configured_limit() {
+    let (normal, rpc, _) = test_rpc().await;
+    let config = normal.config().clone().with_max_response_bytes(16).unwrap();
+    let limited = EvmClient::with_http_client(config, reqwest::Client::new());
+    assert_eq!(
+        normal.check_chain_id().await.unwrap(),
+        Network::Testnet.chain_id()
+    );
+    assert_eq!(
+        limited.check_chain_id().await.unwrap_err().kind,
+        ErrorKind::DecodeFailed
+    );
+    assert_eq!(rpc.chain_checks.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn rejected_raw_transactions_can_fill_holes_but_cannot_reopen_acknowledged_nonces() {
+    let (client, rpc, _) = test_rpc().await;
+    let signer = PrivateKeySigner::from_slice(&[0x38; 32]).unwrap();
+    let sender = signer.address();
+    for nonce in [6, 4, 5] {
+        let hash = client
+            .broadcast(&raw_transaction(&signer, nonce, 0))
+            .await
+            .unwrap();
+        client.acknowledge_transaction(sender, hash).await;
+    }
+    for nonce in [6, 4, 5, 3, 1] {
+        let error = client
+            .broadcast(&raw_transaction(&signer, nonce, 3))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::RpcRejected);
+    }
+    let wallet = EthereumWallet::from(signer);
+    let call = transfer_call(sender, 0);
+    let prepared = client
+        .prepare_signed_call(wallet.clone(), sender, &call, FeeCaps::default())
+        .await
+        .unwrap();
+    assert_eq!(prepared.preview.nonce, 1);
+    for expected in [3, 7] {
+        client.send_call(&call, wallet.clone()).await.unwrap();
+        assert_eq!(rpc.signed.lock().unwrap().last(), Some(&expected));
+    }
+}
+
+#[tokio::test]
+async fn missing_fee_history_uses_the_latest_blocks_base_fee() {
+    use alloy::{providers::ProviderBuilder, rpc::types::Block, transports::mock::Asserter};
+    let sender = Address::repeat_byte(1);
+    for unsupported in [true, false] {
+        let rpc = Asserter::new();
+        rpc.push_success(&"0x21d45");
+        if unsupported {
+            rpc.push_failure(
+                serde_json::from_value(json!({"code":-32601, "message":"method not found"}))
+                    .unwrap(),
+            );
+        } else {
+            rpc.push_success(&json!({"oldestBlock":"0x0","gasUsedRatio":[],"baseFeePerGas":[]}));
+        }
+        let mut block = Block::<B256>::default();
+        block.header.inner.base_fee_per_gas = Some(30);
+        rpc.push_success(&block);
+        rpc.push_success(&"0x5");
+        rpc.push_success(&"0x5208");
+        let client = EvmClient::with_provider(
+            NetworkConfig::new(Network::Testnet),
+            ProviderBuilder::new().connect_mocked_client(rpc),
+        );
+        let fee = client
+            .estimate_call_fees(sender, &transfer_call(sender, 0))
+            .await
+            .unwrap();
+        assert_eq!((fee.max_fee_per_gas, fee.max_priority_fee_per_gas), (65, 5));
+    }
 }

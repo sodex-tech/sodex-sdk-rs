@@ -51,7 +51,14 @@ impl TwapParams {
 impl DcaParams {
     pub fn prepare(&self, account_id: u64, instrument: &Instrument) -> Result<PreparedAction> {
         let rules = instrument.symbol().into();
-        validate_funds(self.amount, &rules, false)?;
+        let spot = instrument.market() == Market::Spot;
+        if spot && instrument.symbol().quote_coin_id != Some(0) {
+            return Err(invalid(
+                "Spot DCA requires a USDC quoted symbol (quoteCoinID 0)",
+            ));
+        }
+        // The engine applies leverage-aware notional limits to Perps DCA.
+        validate_funds(self.amount, &rules, spot)?;
         for price in [self.min_price, self.max_price].into_iter().flatten() {
             validate_price(price, &rules, "DCA price")?;
         }

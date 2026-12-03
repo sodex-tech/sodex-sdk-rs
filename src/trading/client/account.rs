@@ -1,4 +1,4 @@
-use super::{HistoryQuery, TradingClient, history_pairs, perps_only};
+use super::{HistoryQuery, TradingClient, perps_only};
 
 use crate::trading::models::{
     rest::{account as model, orders},
@@ -78,7 +78,9 @@ impl TradingClient {
             DcaHistory => &["dcas", "history"],
             DcaTrades => &["dcas", "trades"],
         });
-        self.get_market(market, &route, &history_pairs(query)).await
+        let history_market = matches!(kind, OrderHistory | Trades).then_some(market);
+        self.get_market(market, &route, &query.params(history_market))
+            .await
     }
 
     pub async fn spot_balances(
@@ -334,13 +336,15 @@ impl TradingClient {
         symbol: &str,
         reference: &OrderReference,
     ) -> Result<Option<Value>> {
-        let references_match = |order: &&Value| match reference {
-            OrderReference::Id(expected) => {
-                order.get("orderID").and_then(Value::as_u64) == Some(*expected)
-            }
-            OrderReference::ClientId(expected) => {
-                order.get("clOrdID").and_then(Value::as_str) == Some(expected)
-            }
+        reference.validate_lookup()?;
+        let references_match = |order: &&Value| {
+            order_identity_matches(
+                symbol,
+                reference,
+                order["symbol"].as_str(),
+                order["orderID"].as_u64(),
+                order["clOrdID"].as_str(),
+            )
         };
         let query = HistoryQuery {
             account_id: Some(account_id),
@@ -364,10 +368,7 @@ impl TradingClient {
                 ));
             }
         }
-        let query = HistoryQuery {
-            limit: Some(LOOKUP_HISTORY_LIMIT),
-            ..query
-        };
+        let query = query.for_order_lookup(market);
         let history = self
             .account(market, owner, AccountQuery::OrderHistory, &query)
             .await?;
@@ -376,4 +377,30 @@ impl TradingClient {
             .ok_or_else(|| Error::new(ErrorKind::DecodeFailed, "order history is not a list"))?;
         Ok(history.iter().find(references_match).cloned())
     }
+}
+
+impl HistoryQuery<'_> {
+    pub(super) fn for_order_lookup(self, market: Market) -> Self {
+        Self {
+            limit: Some(LOOKUP_HISTORY_LIMIT),
+            include_twaps: Some(true),
+            include_dcas: Some(true),
+            include_funds: (market == Market::Spot).then_some(true),
+            ..self
+        }
+    }
+}
+
+pub(super) fn order_identity_matches(
+    symbol: &str,
+    reference: &OrderReference,
+    row_symbol: Option<&str>,
+    order_id: Option<u64>,
+    client_id: Option<&str>,
+) -> bool {
+    row_symbol.is_some_and(|name| !name.is_empty() && name.eq_ignore_ascii_case(symbol))
+        && match reference {
+            OrderReference::Id(id) => *id != 0 && order_id == Some(*id),
+            OrderReference::ClientId(id) => !id.trim().is_empty() && client_id == Some(id),
+        }
 }

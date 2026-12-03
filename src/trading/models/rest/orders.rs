@@ -21,11 +21,24 @@ pub struct SpotOrder {
     pub side: String,
     pub r#type: String,
     pub time_in_force: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_helpers::opt_decimal_or_empty",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub price: Option<Decimal>,
-    #[serde(rename = "origQty", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "origQty",
+        default,
+        deserialize_with = "crate::serde_helpers::opt_decimal_or_empty",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub quantity: Option<Decimal>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_helpers::opt_decimal_or_empty",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub funds: Option<Decimal>,
     pub status: String,
     pub executed_qty: Decimal,

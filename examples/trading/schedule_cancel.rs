@@ -17,8 +17,8 @@ use common::{orders::AccountMarket, trading::observe};
 async fn main() -> common::Result {
     let mut args = std::env::args().skip(1);
     let t = AccountMarket::parse(&mut args)?;
-    let price = common::arg(&mut args, "resting buy price")?;
-    let quantity = common::arg(&mut args, "quantity")?;
+    let price = common::decimal_arg(&mut args, "resting buy price")?;
+    let quantity = common::decimal_arg(&mut args, "quantity")?;
     let options = common::WriteOptions::parse(args)?;
     let client = TradingClient::testnet()?;
     let instrument = client.instrument(t.market, &t.symbol).await?;
