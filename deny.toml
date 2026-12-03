@@ -25,5 +25,5 @@ allow = [
     "Zlib",
 ]
 exceptions = [
-    { crate = "yawc@=0.5.0", allow = ["MPL-2.0"] },
+    { crate = "yawc@0.5.0", allow = ["MPL-2.0"] },
 ]
