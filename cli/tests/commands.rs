@@ -102,13 +102,15 @@ fn trading_preview_has_account_and_no_signer_dependency() {
     assert_eq!(json(&output)["data"]["status"], "preview");
 }
 
-#[cfg(unix)]
 #[test]
 fn named_wallets_share_the_foundry_directory_without_overwriting() {
     let home = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_sodex"))
-            .env("HOME", home.path())
+            .env(
+                if cfg!(windows) { "USERPROFILE" } else { "HOME" },
+                home.path(),
+            )
             .env("SODEX_RPC_URL", "unconfigured")
             .args(["--format", "json", "wallet"])
             .args(args)
@@ -119,7 +121,7 @@ fn named_wallets_share_the_foundry_directory_without_overwriting() {
     assert!(output.status.success());
     assert_eq!(json(&output)["data"], serde_json::json!([]));
 
-    let path = home.path().join(".foundry/keystores/desk");
+    let path = home.path().join(".foundry").join("keystores").join("desk");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "existing wallet").unwrap();
     let output = run(&["list"]);

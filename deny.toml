@@ -3,11 +3,27 @@ version = 2
 unmaintained = "all"
 yanked = "deny"
 ignore = [
-    # alloy-core -> alloy-primitives 1.7.3 -> ruint 1.21.1 -> optional ark-ff 0.3.0/0.4.2 -> derivative 2.2.0.
-    # https://github.com/mcarton/rust-derivative/issues/117
-    { id = "RUSTSEC-2024-0388", reason = "The locked ark-ff 0.3 and 0.4 integrations still require derivative." },
+    # Both the locked alloy 2.6.1 and the latest release, 2.7.0, require
+    # k256 ^0.13 -> elliptic-curve ^0.13 -> crypto-bigint 0.5.5.
+    { id = "RUSTSEC-2026-0387", reason = "Temporary exception. Review by 2026-12-16 and remove once Alloy adopts crypto-bigint >= 0.7.6." },
     # paste 1.0.15 has three sets of locked consumers: alloy-primitives 1.7.3,
     # syn-solidity 1.7.3 (via alloy-sol-macro-input/expander), and ruint's optional ark-ff 0.3.0/0.4.2/0.5.0.
     # https://github.com/dtolnay/paste
     { id = "RUSTSEC-2024-0436", reason = "Alloy's primitives and Solidity macros still require paste. Revisit when upgrading Alloy." },
+]
+
+[licenses]
+version = 2
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+exceptions = [
+    { crate = "yawc@=0.5.0", allow = ["MPL-2.0"] },
 ]
