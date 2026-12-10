@@ -209,6 +209,7 @@ fn mined_credit_uses_only_the_matching_gateway_deposit() {
     assert!(deposit_net(&logs, 5, asset, Market::Perps).is_err());
 }
 
+// Verify CLOB gateway token-registry validation and account activation fee quoting across RPC success, revert, and transport error paths.
 #[tokio::test]
 async fn token_registry_and_activation_follow_clob_gateway() {
     use alloy::{
@@ -268,16 +269,12 @@ async fn token_registry_and_activation_follow_clob_gateway() {
     for fee in [0, 53] {
         boolean(true);
         boolean(false);
-        responses.push_failure(ErrorPayload {
-            code: 3,
-            message: "execution reverted".into(),
-            data: Some(
-                serde_json::value::to_raw_value(&alloy::primitives::hex::encode_prefixed(
-                    IClobGateway::ErrorUserNotFound::SELECTOR,
-                ))
-                .unwrap(),
-            ),
-        });
+        let revert: ErrorPayload = serde_json::from_str(&format!(
+            r#"{{"code":3,"message":"execution reverted","data":"{}"}}"#,
+            alloy::primitives::hex::encode_prefixed(IClobGateway::ErrorUserNotFound::SELECTOR)
+        ))
+        .unwrap();
+        responses.push_failure(revert);
         number(fee);
         assert_eq!(
             evm.deposit_activation_fee(owner, token).await.ok(),
