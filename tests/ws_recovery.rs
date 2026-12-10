@@ -535,3 +535,65 @@ async fn unsupported_depth_types_require_a_new_snapshot() {
         stream.close().await;
     }
 }
+
+async fn reject_upgrade_429(listener: &TcpListener) {
+    use http_body_util::Full;
+    use hyper::{Response, StatusCode, body::Bytes};
+
+    let (io, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::spawn(async move {
+        let handler = service_fn(|_| async {
+            let response = Response::builder()
+                .status(StatusCode::TOO_MANY_REQUESTS)
+                .body(Full::new(Bytes::from_static(
+                    br#"{"code":429,"message":"Too many connections"}"#,
+                )))
+                .unwrap();
+            Ok::<_, hyper::Error>(response)
+        });
+        let _ = hyper::server::conn::http1::Builder::new()
+            .serve_connection(TokioIo::new(io), handler)
+            .await;
+    });
+}
+
+// Verify HTTP 429 upgrade rejections back off exponentially from 5s and recover once upgraded.
+#[tokio::test]
+async fn http_429_upgrade_surfaces_rate_limit_and_backs_off_exponentially() {
+    let params = json!({"channel":"l2Book","symbol":"BTC-USD"});
+    let (listener, mut stream) = mock_stream(Subscription::l2_book("BTC-USD").unwrap()).await;
+
+    // First HTTP 429 surfaces 429 and sleeps at least 5s before retrying.
+    reject_upgrade_429(&listener).await;
+    assert!(
+        matches!(next_event(&mut stream).await, Event::Disconnected { reason } if reason.contains("HTTP 429"))
+    );
+    elapse(4).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
+
+    // Second HTTP 429 grows the rate-limit backoff exponentially (>= 7.5s).
+    elapse(2).await;
+    reject_upgrade_429(&listener).await;
+    assert!(
+        matches!(next_event(&mut stream).await, Event::Disconnected { reason } if reason.contains("HTTP 429"))
+    );
+    elapse(7).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
+
+    // Third attempt upgrades and recovers cleanly.
+    elapse(4).await;
+    let _ws = accept_subscription(&listener, &params).await;
+    assert!(matches!(next_event(&mut stream).await, Event::Recovered));
+    stream.close().await;
+}
