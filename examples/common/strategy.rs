@@ -4,7 +4,7 @@ use sodex_sdk::{
     Network,
     trading::{
         HistoryQuery, TradingClient,
-        advanced::{AdvancedAction, DcaSchedule, ScheduleKind, StrategyCancel},
+        advanced::{AdvancedAction, DcaSchedule, StrategyCancel},
         trader::{DcaParams, TwapParams},
     },
 };
@@ -127,26 +127,22 @@ impl Strategy {
             "run" => {
                 let side = crate::common::side(&mut args)?;
                 Some(match self {
-                    Self::Twap => Start::Twap(TwapParams {
+                    Self::Twap => Start::Twap(TwapParams::new(
                         side,
-                        quantity: decimal_arg(&mut args, "total quantity")?,
-                        minutes: arg(&mut args, "duration minutes")?,
-                        randomize: false,
-                        reduce_only: false,
-                    }),
-                    Self::Dca => Start::Dca(DcaParams {
-                        side,
-                        amount: decimal_arg(&mut args, "quote amount per execution")?,
-                        schedule: DcaSchedule {
-                            kind: ScheduleKind::Daily,
-                            hour: arg(&mut args, "UTC hour")?,
-                            day: None,
-                        },
-                        immediate: arg(&mut args, "immediate true/false")?,
-                        randomize: false,
-                        min_price: None,
-                        max_price: None,
-                    }),
+                        decimal_arg(&mut args, "total quantity")?,
+                        arg(&mut args, "duration minutes")?,
+                    )),
+                    Self::Dca => {
+                        let amount = decimal_arg(&mut args, "quote amount per execution")?;
+                        let schedule = DcaSchedule::daily(arg(&mut args, "UTC hour")?);
+                        let immediate: bool = arg(&mut args, "immediate true/false")?;
+                        let params = DcaParams::new(side, amount, schedule);
+                        Start::Dca(if immediate {
+                            params.immediate()
+                        } else {
+                            params
+                        })
+                    }
                 })
             }
             "cancel" => None,

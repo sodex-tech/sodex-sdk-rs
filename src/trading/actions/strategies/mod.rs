@@ -1,6 +1,6 @@
 use super::{
     kind::ActionKind,
-    orders::validation::{invalid, validate_account},
+    orders::validation::{invalid, validate_symbol_id},
     prepare,
     prepared::PreparedAction,
 };
@@ -35,8 +35,10 @@ pub(super) fn cancel(
     network: Network,
     market: Market,
 ) -> Result<PreparedAction> {
-    validate_account(body.symbol_id)?;
-    validate_account(body.order_id)?;
+    validate_symbol_id(body.symbol_id)?;
+    if body.order_id == 0 {
+        return Err(invalid("orderID must be positive"));
+    }
     prepare(network, market, kind, body.account_id, body)
 }
 

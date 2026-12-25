@@ -4,8 +4,8 @@ use super::{
         perps_order,
     },
     validation::{
-        invalid, limit_notional, validate_account, validate_identifier, validate_price,
-        validate_quantity,
+        invalid, limit_notional, validate_account, validate_active, validate_identifier,
+        validate_price, validate_quantity,
     },
 };
 
@@ -33,13 +33,13 @@ pub struct StopOrder {
     /// Omit for market execution when triggered.
     #[serde(
         default,
-        deserialize_with = "crate::trading::actions::optional_exact_decimal"
+        deserialize_with = "crate::trading::actions::opt_decimal::deserialize"
     )]
     pub limit_price: Option<Decimal>,
     /// An attached stop defaults to the entry quantity. An independent reduce-only stop can use the full position size.
     #[serde(
         default,
-        deserialize_with = "crate::trading::actions::optional_exact_decimal"
+        deserialize_with = "crate::trading::actions::opt_decimal::deserialize"
     )]
     pub quantity: Option<Decimal>,
 }
@@ -70,9 +70,7 @@ impl StopOrder {
         entry_quantity: Option<Decimal>,
     ) -> Result<(PerpsOrderItem, Value)> {
         validate_identifier(&self.client_order_id)?;
-        if symbol.status != "TRADING" {
-            return Err(invalid("symbol is not open for trading"));
-        }
+        validate_active(symbol)?;
         validate_price(self.stop_price, symbol, "stop price")?;
         let (kind, tif) = if let Some(price) = self.limit_price {
             validate_price(price, symbol, "limit price")?;
@@ -187,10 +185,10 @@ impl PerpsBracketRequest {
             Side::Sell => Side::Buy,
         };
         let entry_quantity = match self.entry.order {
-            OrderKind::Limit { quantity, .. } | OrderKind::MarketQuantity { quantity } => {
-                Some(quantity)
-            }
-            OrderKind::MarketFunds { .. } => None,
+            OrderKind::Limit { quantity, .. }
+            | OrderKind::MarketQuantity { quantity }
+            | OrderKind::MarketQuantityWithProtection { quantity, .. } => Some(quantity),
+            OrderKind::MarketFunds { .. } | OrderKind::MarketFundsWithProtection { .. } => None,
         };
         let mut items = vec![PerpsOrderItem {
             client_id: self.entry.client_order_id.clone(),

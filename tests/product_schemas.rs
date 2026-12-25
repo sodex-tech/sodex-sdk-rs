@@ -13,6 +13,109 @@ fn read<T: DeserializeOwned>(value: Value) -> T {
         .unwrap_or_else(|err| panic!("{}: {err}", std::any::type_name::<T>()))
 }
 
+fn wealth_ssi_fixtures() -> Value {
+    // Verbatim payloads from the Go gateway's TestWealthSSIV2PayloadsPreserveFields.
+    serde_json::from_str(include_str!("fixtures/wealth-ssi-v2.json")).unwrap()
+}
+
+#[test]
+fn wealth_ssi_v2_gateway_fixtures_preserve_signed_quotes_and_rejections() {
+    use sodex_sdk::wealth::types::RfqQuote;
+
+    let fixtures = wealth_ssi_fixtures();
+    for (fixture, quotable) in [("rfqQuoteOKResp", true), ("rfqQuoteRej", false)] {
+        let payload = fixtures[fixture]["data"].clone();
+        let quote: RfqQuote = read(payload.clone());
+        assert_eq!(quote.quotable, quotable);
+        assert_eq!(quote.protocol.as_deref(), Some("ssi-v2-rfq"));
+        assert_eq!(quote.request_id.as_deref(), payload["requestId"].as_str());
+        if let Some(ssi) = &quote.ssi {
+            assert_eq!(ssi.order.nonce, "3436");
+            assert_eq!(ssi.order.taker_amounts, ["10000000000000000000"]);
+            assert_eq!(ssi.pricing.as_ref().unwrap().spread_bps, 0);
+        } else {
+            let reason = quote.reason.as_ref().unwrap();
+            assert!(reason.detail.is_empty());
+            assert_eq!(
+                reason.message.as_deref(),
+                Some("orderbook depth insufficient")
+            );
+        }
+        assert_eq!(serde_json::to_value(quote).unwrap(), payload);
+    }
+}
+
+#[test]
+fn wealth_ssi_signed_order_rejects_null_maker_tokens() {
+    use sodex_sdk::wealth::types::SsiRfqOrder;
+
+    let mut order = wealth_ssi_fixtures()["rfqQuoteOKResp"]["data"]["ssi"]["order"].clone();
+    assert!(serde_json::from_value::<SsiRfqOrder>(order.clone()).is_ok());
+    order["makerTokens"] = Value::Null;
+    let error = serde_json::from_value::<SsiRfqOrder>(order).unwrap_err();
+    assert!(error.to_string().contains("invalid type: null"), "{error}");
+}
+
+#[test]
+fn wealth_ssi_v2_fund_and_history_models_preserve_gateway_fields() {
+    use sodex_sdk::wealth::types::{FundDetail, FundDetails, FundSummary};
+
+    let fixtures = wealth_ssi_fixtures();
+    let payload = fixtures["fundDetailResp"]["data"].clone();
+    let detail: FundDetail = read(payload.clone());
+    let summary: FundSummary = read(payload.clone());
+    assert_eq!(summary.trading_channel.as_deref(), Some("ssi-v2-rfq"));
+    assert_eq!(summary.supports_recurring_buy, Some(false));
+    assert_eq!(detail.contracts.ssi_chain_id, Some(286623));
+    assert_eq!(serde_json::to_value(detail).unwrap(), payload);
+
+    let history: FundDetails = read(fixtures["fundDetailsRsp"]["data"].clone());
+    assert_eq!(
+        history.entries[0].ssi_resolution_tx_hash.as_deref(),
+        Some("0xsettle")
+    );
+    assert_eq!(
+        serde_json::to_value(&history.entries[0]).unwrap(),
+        fixtures["fundDetailsRsp"]["data"]["entries"][0]
+    );
+}
+
+#[test]
+fn wealth_market_dca_returns_preserve_decimal_strings_and_omit_unavailable_rates() {
+    use sodex_sdk::wealth::types::MarketQuote;
+
+    for (row, expected) in [
+        (
+            json!({"fundId":"CXMT", "price":"4", "dcaReturnRate1Y":"0", "dcaReturnRate3Y":"0.15200"}),
+            [Some("0"), Some("0.15200")],
+        ),
+        (
+            json!({"fundId":"CXMT", "price":"4", "dcaReturnRate1Y":null}),
+            [None, None],
+        ),
+        (
+            json!({"fundId":"CXMT", "price":"4", "dcaReturnRate3Y":null}),
+            [None, None],
+        ),
+    ] {
+        let quote: MarketQuote = read(row);
+        assert_eq!(
+            [
+                quote.dca_return_rate_1y.as_deref(),
+                quote.dca_return_rate_3y.as_deref()
+            ],
+            expected
+        );
+        let encoded = serde_json::to_value(quote).unwrap();
+        for (key, rate) in ["dcaReturnRate1Y", "dcaReturnRate3Y"]
+            .into_iter()
+            .zip(expected)
+        {
+            assert_eq!(encoded.get(key).map(|value| value.as_str().unwrap()), rate);
+        }
+    }
+}
+
 #[test]
 fn rewards_models_decode_authenticated_and_public_response_shapes() {
     let fixtures: Value =

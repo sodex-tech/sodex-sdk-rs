@@ -47,6 +47,10 @@ impl StreamData {
     ) -> crate::Result<Self> {
         use crate::Market::{Perps, Spot};
 
+        if !matches!(kind, "snapshot" | "update") {
+            return Ok(Self::Unknown(data));
+        }
+
         fn parse<T: serde::de::DeserializeOwned>(
             data: serde_json::Value,
             channel: &str,

@@ -2,8 +2,8 @@ use super::{
     batch::OrderBody,
     conditional::StopValues,
     validation::{
-        invalid, limit_notional, validate_account, validate_funds, validate_identifier,
-        validate_price, validate_quantity,
+        invalid, limit_notional, validate_account, validate_active, validate_funds,
+        validate_identifier, validate_price, validate_quantity, validate_symbol_id,
     },
 };
 
@@ -51,6 +51,34 @@ pub enum OrderKind {
         #[serde(deserialize_with = "crate::trading::actions::exact_decimal")]
         funds: Decimal,
     },
+    MarketQuantityWithProtection {
+        #[serde(deserialize_with = "crate::trading::actions::exact_decimal")]
+        quantity: Decimal,
+        #[serde(deserialize_with = "crate::trading::actions::exact_decimal")]
+        price: Decimal,
+    },
+    MarketFundsWithProtection {
+        #[serde(deserialize_with = "crate::trading::actions::exact_decimal")]
+        funds: Decimal,
+        #[serde(deserialize_with = "crate::trading::actions::exact_decimal")]
+        price: Decimal,
+    },
+}
+
+impl OrderKind {
+    /// Set the protection price for a market order.
+    pub fn with_protection_price(self, price: Decimal) -> Result<Self> {
+        match self {
+            Self::MarketQuantity { quantity }
+            | Self::MarketQuantityWithProtection { quantity, .. } => {
+                Ok(Self::MarketQuantityWithProtection { quantity, price })
+            }
+            Self::MarketFunds { funds } | Self::MarketFundsWithProtection { funds, .. } => {
+                Ok(Self::MarketFundsWithProtection { funds, price })
+            }
+            Self::Limit { .. } => Err(invalid("protection price applies to market orders")),
+        }
+    }
 }
 
 /// Builder attribution and requested fee for an order.
@@ -149,14 +177,28 @@ impl OrderRequest {
         symbol: &OrderRules<'_>,
     ) -> Result<(OrderValues, Value)> {
         validate_account(self.account_id)?;
+        validate_symbol_id(symbol.id)?;
         validate_identifier(&self.client_order_id)?;
-        if symbol.status != "TRADING" {
-            return Err(invalid("symbol is not open for trading"));
-        }
+        validate_active(symbol)?;
         if market == Market::Spot && self.reduce_only {
             return Err(invalid("reduce-only applies to perpetual futures"));
         }
-        let (kind, time_in_force, price, quantity, funds, notional) = match self.order {
+        let protection_price = match self.order {
+            OrderKind::MarketQuantityWithProtection { price, .. }
+            | OrderKind::MarketFundsWithProtection { price, .. } => Some(price),
+            _ => None,
+        };
+        if let Some(price) = protection_price {
+            validate_price(price, symbol, "protection price")?;
+        }
+        let OrderSpec {
+            kind,
+            time_in_force,
+            price,
+            quantity,
+            funds,
+            notional,
+        } = match self.order {
             OrderKind::Limit {
                 price,
                 quantity,
@@ -165,25 +207,46 @@ impl OrderRequest {
                 validate_price(price, symbol, "price")?;
                 validate_quantity(quantity, symbol, false)?;
                 let notional = limit_notional(price, quantity, symbol, self.reduce_only)?;
-                (
-                    1,
+                OrderSpec {
+                    kind: 1,
                     time_in_force,
-                    Some(price),
-                    Some(quantity),
-                    None,
-                    Some(notional),
-                )
+                    price: Some(price),
+                    quantity: Some(quantity),
+                    funds: None,
+                    notional: Some(notional),
+                }
             }
-            OrderKind::MarketQuantity { quantity } => {
+            OrderKind::MarketQuantity { quantity }
+            | OrderKind::MarketQuantityWithProtection { quantity, .. } => {
                 validate_quantity(quantity, symbol, true)?;
-                (2, TimeInForce::Ioc, None, Some(quantity), None, None)
+                if market == Market::Perps
+                    && let Some(price) = protection_price
+                {
+                    limit_notional(price, quantity, symbol, self.reduce_only)?;
+                }
+                OrderSpec {
+                    kind: 2,
+                    time_in_force: TimeInForce::Ioc,
+                    price: protection_price,
+                    quantity: Some(quantity),
+                    funds: None,
+                    notional: None,
+                }
             }
-            OrderKind::MarketFunds { funds } => {
+            OrderKind::MarketFunds { funds }
+            | OrderKind::MarketFundsWithProtection { funds, .. } => {
                 if market == Market::Spot && self.side == Side::Sell {
                     return Err(invalid("Spot market funds apply to buy orders"));
                 }
                 validate_funds(funds, symbol, !self.reduce_only)?;
-                (2, TimeInForce::Ioc, None, None, Some(funds), None)
+                OrderSpec {
+                    kind: 2,
+                    time_in_force: TimeInForce::Ioc,
+                    price: protection_price,
+                    quantity: None,
+                    funds: Some(funds),
+                    notional: None,
+                }
             }
         };
         let values = OrderValues {
@@ -209,6 +272,15 @@ impl OrderRequest {
 
         Ok((values, preview))
     }
+}
+
+struct OrderSpec {
+    kind: u8,
+    time_in_force: TimeInForce,
+    price: Option<Decimal>,
+    quantity: Option<Decimal>,
+    funds: Option<Decimal>,
+    notional: Option<Decimal>,
 }
 
 pub(super) fn perps_order(

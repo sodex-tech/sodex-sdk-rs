@@ -17,25 +17,87 @@ pub enum MarketQuery {
 }
 
 impl TradingClient {
+    /// Read the trading sessions for the week containing `timestamp` (Unix milliseconds).
+    /// Market codes are case-sensitive: `US`, `CN`, `HK`, `JP`, `KR`, `CME_EQUITY`,
+    /// `CME_BASE_METALS`, and `CME_ENERGY`.
+    pub async fn trading_hours(&self, market: &str, timestamp: u64) -> Result<model::TradingHours> {
+        transport::decode_data(
+            self.get(
+                self.config.gateway(),
+                &["api", "v1", "public", "trading-hours"],
+                &[("market", market), ("timestamp", &timestamp.to_string())],
+            )
+            .await?,
+        )
+    }
+
+    /// Read the first eligible trading day whose vault deadline (08:30 Asia/Shanghai)
+    /// is strictly after `timestamp` (Unix milliseconds).
+    pub async fn next_trading_day(
+        &self,
+        coin: &str,
+        timestamp: u64,
+    ) -> Result<model::NextTradingDay> {
+        transport::decode_data(
+            self.get(
+                self.config.gateway(),
+                &["api", "v1", "public", "next-trading-day"],
+                &[
+                    ("type", "vault"),
+                    ("coin", coin),
+                    ("timestamp", &timestamp.to_string()),
+                ],
+            )
+            .await?,
+        )
+    }
+
+    /// Read the gateway clock in milliseconds since the Unix epoch.
+    pub async fn server_time(&self) -> Result<u64> {
+        let response = self
+            .get_envelope(self.config.gateway(), &["api", "v1", "time"], &())
+            .await?;
+        response.timestamp.ok_or_else(|| {
+            Error::new(
+                ErrorKind::DecodeFailed,
+                "trading response is missing timestamp",
+            )
+        })
+    }
+
+    /// Read the global trading status as reported by the gateway.
+    pub async fn trading_status(&self) -> Result<String> {
+        transport::decode_data(
+            self.get(self.config.gateway(), &["api", "v1", "status"], &())
+                .await?,
+        )
+    }
+
+    /// Read shared symbol metadata. See [`Self::spot_symbols`] and [`Self::perps_symbols`]
+    /// for market-specific types, or [`Self::symbols_json`] for the wire payload.
     pub async fn symbols(&self, market: Market) -> Result<Vec<Symbol>> {
-        transport::decode_data(self.symbols_json(market).await?)
+        transport::decode_data(self.symbols_json(market, None).await?)
     }
 
-    /// Read Spot metadata with the documented required fields.
-    pub async fn spot_symbols(&self) -> Result<Vec<SpotSymbol>> {
-        self.get_market(Market::Spot, &["markets", "symbols"], &())
-            .await
+    /// Read Spot metadata, optionally filtered by symbol name.
+    pub async fn spot_symbols(&self, symbol: Option<&str>) -> Result<Vec<SpotSymbol>> {
+        transport::decode_data(self.symbols_json(Market::Spot, symbol).await?)
     }
 
-    /// Read perpetual metadata with the documented required fields.
-    pub async fn perps_symbols(&self) -> Result<Vec<PerpsSymbol>> {
-        self.get_market(Market::Perps, &["markets", "symbols"], &())
-            .await
+    /// Read perpetual metadata, optionally filtered by symbol name.
+    pub async fn perps_symbols(&self, symbol: Option<&str>) -> Result<Vec<PerpsSymbol>> {
+        transport::decode_data(self.symbols_json(Market::Perps, symbol).await?)
     }
 
     /// Read the complete market metadata payload, including unmodeled fields and wire values.
-    pub async fn symbols_json(&self, market: Market) -> Result<Value> {
-        self.get_market(market, &["markets", "symbols"], &()).await
+    /// See [`Self::symbols`] for the shared typed metadata.
+    pub async fn symbols_json(&self, market: Market, symbol: Option<&str>) -> Result<Value> {
+        let query: Vec<_> = symbol
+            .map(|symbol| ("symbol", symbol))
+            .into_iter()
+            .collect();
+        self.get_market(market, &["markets", "symbols"], &query)
+            .await
     }
 
     pub async fn order_book(
@@ -50,12 +112,14 @@ impl TradingClient {
                 "book depth must be between 1 and 1000",
             ));
         }
-        self.get_market(
-            market,
-            &["markets", symbol, "orderbook"],
-            &limit_query(limit),
+        transport::decode_data(
+            self.get_market(
+                market,
+                &["markets", symbol, "orderbook"],
+                &limit_query(limit),
+            )
+            .await?,
         )
-        .await
     }
 
     /// Compatibility raw query. For typed results see [Self::market_candles].
@@ -77,8 +141,16 @@ impl TradingClient {
         interval: &str,
         history: &HistoryQuery<'_>,
     ) -> Result<Value> {
-        let mut query = history.params(None);
-        query.push(("interval", interval.to_owned()));
+        #[derive(serde::Serialize)]
+        struct KlinesQuery<'a> {
+            #[serde(flatten)]
+            history: HistoryQuery<'a>,
+            interval: &'a str,
+        }
+        let query = KlinesQuery {
+            history: history.time_range(),
+            interval,
+        };
         self.get_market(market, &["markets", symbol, "klines"], &query)
             .await
     }
@@ -214,8 +286,9 @@ impl TradingClient {
     /// Query the symbol directly, then search the full catalog if the gateway reports a miss.
     pub async fn resolve_symbol(&self, market: Market, name: &str) -> Result<Symbol> {
         let targeted: Result<Vec<Symbol>> = self
-            .get_market(market, &["markets", "symbols"], &[("symbol", name)])
-            .await;
+            .symbols_json(market, Some(name))
+            .await
+            .and_then(transport::decode_data);
         let symbols = match targeted {
             Ok(symbols) if symbols.is_empty() => self.symbols(market).await?,
             Ok(symbols) => symbols,
@@ -251,6 +324,6 @@ impl TradingClient {
         &self,
         market: Market,
     ) -> Result<Vec<crate::trading::transfer::TransferCoin>> {
-        self.get_market(market, &["markets", "coins"], &()).await
+        transport::decode_data(self.get_market(market, &["markets", "coins"], &()).await?)
     }
 }

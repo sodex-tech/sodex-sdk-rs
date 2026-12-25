@@ -1,10 +1,14 @@
-use super::validation::{invalid, validate_price, validate_quantity};
+use super::amend::StopChanges;
+use super::validation::{
+    invalid, limit_notional, validate_active, validate_price, validate_quantity,
+};
 
 use crate::{
     Decimal, Market, Result,
     trading::{
         advanced::{AdvancedAction, ModifyStop, ReplaceOrders, Replacement},
         instrument::Instrument,
+        models::rest::market::OrderRules,
         signing::{
             OrderBuilder, OrderKind, OrderReference, OrderRequest, PerpsBracketRequest,
             PerpsStopRequest, PreparedAction, Side, StopOrder, StopType, TimeInForce,
@@ -86,6 +90,12 @@ impl Order {
     pub fn with_builder(mut self, builder: OrderBuilder) -> Self {
         self.builder = Some(builder);
         self
+    }
+
+    /// Set a market order’s protection price. Preparation validates it against the symbol’s price rules.
+    pub fn with_protection_price(mut self, price: Decimal) -> Result<Self> {
+        self.kind = self.kind.with_protection_price(price)?;
+        Ok(self)
     }
 
     /// Prepare a preview without loading a signer or reserving a nonce.
@@ -184,17 +194,15 @@ impl Replace {
         instrument: &Instrument,
         target: OrderReference,
     ) -> Result<Replacement> {
-        let rules = instrument.symbol().into();
-        if let Some(price) = self.price {
-            validate_price(price, &rules, "replacement price")?;
+        let symbol = instrument.symbol();
+        let rules = symbol.into();
+        validate_order_changes(&rules, self.price, self.quantity)?;
+        if let Some((price, quantity)) = self.price.zip(self.quantity) {
+            limit_notional(price, quantity, &rules, false)?;
         }
-        if let Some(quantity) = self.quantity {
-            validate_quantity(quantity, &rules, false)?;
-        }
-        let symbol_id = instrument.symbol().id;
         let (orig_order_id, orig_cl_ord_id) = target.parts();
         Ok(Replacement {
-            symbol_id,
+            symbol_id: symbol.id,
             orig_order_id,
             orig_cl_ord_id,
             cl_ord_id: self.client_order_id,
@@ -254,13 +262,6 @@ impl StopOrder {
     }
 }
 
-#[derive(Default)]
-pub struct StopChanges {
-    pub price: Option<Decimal>,
-    pub quantity: Option<Decimal>,
-    pub stop_price: Option<Decimal>,
-}
-
 impl StopChanges {
     pub fn prepare(
         &self,
@@ -271,16 +272,7 @@ impl StopChanges {
         if instrument.market() != Market::Perps {
             return Err(invalid("stop orders require Perps"));
         }
-        let rules = instrument.symbol().into();
-        if let Some(price) = self.price {
-            validate_price(price, &rules, "limit price")?;
-        }
-        if let Some(stop) = self.stop_price {
-            validate_price(stop, &rules, "stop price")?;
-        }
-        if let Some(qty) = self.quantity {
-            validate_quantity(qty, &rules, false)?;
-        }
+        self.validate_instrument(instrument)?;
         let symbol_id = instrument.symbol().id;
         let (order_id, cl_ord_id) = target.parts();
         AdvancedAction::ModifyStop(ModifyStop {
@@ -294,4 +286,29 @@ impl StopChanges {
         })
         .prepare(instrument.network(), instrument.market())
     }
+
+    pub(in crate::trading) fn validate_instrument(&self, instrument: &Instrument) -> Result<()> {
+        let rules = instrument.symbol().into();
+        // Only the engine knows whether the amended stop is exempt as reduce-only.
+        validate_order_changes(&rules, self.price, self.quantity)?;
+        if let Some(stop) = self.stop_price {
+            validate_price(stop, &rules, "stop price")?;
+        }
+        Ok(())
+    }
+}
+
+fn validate_order_changes(
+    rules: &OrderRules<'_>,
+    price: Option<Decimal>,
+    quantity: Option<Decimal>,
+) -> Result<()> {
+    validate_active(rules)?;
+    if let Some(price) = price {
+        validate_price(price, rules, "price")?;
+    }
+    if let Some(quantity) = quantity {
+        validate_quantity(quantity, rules, false)?;
+    }
+    Ok(())
 }

@@ -7,7 +7,8 @@ pub use asset::{
     WrappedTokenMetadata,
 };
 pub use deposit::{
-    BridgeDepositAMLStatus, BridgeDepositOrder, DepositAMLResult, UserDepositAddress,
-    UserDepositAddresses, UserStatus,
+    BridgeDepositAMLStatus, BridgeDepositOrder, DepositAMLResult, DepositRefund,
+    DepositRefundResponse, SignedDepositRefund, UserDepositAddress, UserDepositAddresses,
+    UserStatus,
 };
 pub use withdrawal::{DepositWithdrawalHistory, DepositWithdrawalRecord, TransferStatus};

@@ -25,8 +25,10 @@ pub use client::{
 /// Advanced order, strategy, and account actions.
 pub mod advanced {
     pub use super::actions::{
-        AdvancedAction, Collateral, Dca, DcaSchedule, Leverage, Margin, ModifyStop, ReplaceOrders,
-        Replacement, ScheduleCancel, ScheduleKind, StrategyCancel, Twap, prepare_batch,
+        AdvancedAction, Collateral, Credit, Dca, DcaChanges, DcaModification, DcaSchedule,
+        Leverage, Margin, ModifyOrders, ModifyStop, ReplaceOrders, Replacement, ScheduleCancel,
+        ScheduleKind, StopChanges, StopModification, StrategyCancel, Twap, TwapTrigger,
+        prepare_batch,
     };
 }
 

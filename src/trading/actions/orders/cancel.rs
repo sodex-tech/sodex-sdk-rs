@@ -1,6 +1,6 @@
 use super::{
     batch::OrderBody,
-    validation::{invalid, validate_account, validate_identifier},
+    validation::{invalid, validate_account, validate_identifier, validate_symbol_id},
 };
 
 use crate::trading::actions::{kind::ActionKind, prepare};
@@ -9,6 +9,7 @@ use crate::{Market, Network, Result};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::fmt;
 
 #[derive(Debug, Clone, Serialize)]
 pub enum OrderReference {
@@ -16,6 +17,15 @@ pub enum OrderReference {
     Id(u64),
     #[serde(rename = "clOrdID")]
     ClientId(String),
+}
+
+impl fmt::Display for OrderReference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Id(id) => id.fmt(f),
+            Self::ClientId(id) => f.write_str(id),
+        }
+    }
 }
 
 impl OrderReference {
@@ -32,10 +42,7 @@ impl OrderReference {
     }
 
     pub fn value(&self) -> String {
-        match self {
-            Self::Id(id) => id.to_string(),
-            Self::ClientId(id) => id.clone(),
-        }
+        self.to_string()
     }
 
     /// Check that the reference identifies an order before starting a lookup.
@@ -47,7 +54,7 @@ impl OrderReference {
         }
     }
 
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         match self {
             Self::Id(0) => Err(invalid("order ID must be positive")),
             Self::Id(_) => Ok(()),
@@ -74,6 +81,7 @@ impl CancelRequest {
         let symbol = &symbol.into();
         symbol.check_market(market)?;
         validate_account(self.account_id)?;
+        validate_symbol_id(symbol.id)?;
         self.target.validate()?;
         let (order_id, original) = match &self.target {
             OrderReference::Id(id) => (Some(*id), None),

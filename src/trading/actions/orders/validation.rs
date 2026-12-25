@@ -23,6 +23,28 @@ pub(in crate::trading) fn validate_account(id: u64) -> Result<()> {
     Ok(())
 }
 
+pub(in crate::trading::actions) fn validate_symbol_id(id: u64) -> Result<()> {
+    if id == 0 {
+        return Err(invalid("symbol ID must be positive"));
+    }
+    Ok(())
+}
+
+pub(in crate::trading::actions) fn validate_active(symbol: &OrderRules<'_>) -> Result<()> {
+    if symbol.status != "TRADING" {
+        return Err(invalid("symbol is not open for trading"));
+    }
+    Ok(())
+}
+
+pub(in crate::trading::actions) fn positive_decimal(value: Decimal, field: &str) -> Result<()> {
+    validate_wire_decimal(value, field)?;
+    if value <= Decimal::ZERO {
+        return Err(invalid(format!("{field} must be positive")));
+    }
+    Ok(())
+}
+
 pub(in crate::trading) fn validate_price(
     price: Decimal,
     symbol: &OrderRules<'_>,

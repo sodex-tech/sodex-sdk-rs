@@ -16,7 +16,7 @@ async fn main() -> sodex_sdk::Result<()> {
                 coin.id, coin.name, coin.precision, coin.margin_ratio
             );
         }
-        if let Some(pair) = client.spot_symbols().await?.first() {
+        if let Some(pair) = client.spot_symbols(None).await?.first() {
             println!(
                 "{}: use symbol_id={} for orders, base coin_id={} for transfers",
                 pair.rules.name, pair.rules.id, pair.base_coin_id
@@ -24,14 +24,14 @@ async fn main() -> sodex_sdk::Result<()> {
         }
         return Ok(());
     }
-    for market in client.spot_symbols().await? {
+    for market in client.spot_symbols(None).await? {
         let r = market.rules;
         println!(
             "Spot {} {} tick={} step={} minimum notional={}",
             r.name, r.status, r.tick_size, r.step_size, r.min_notional
         );
     }
-    for market in client.perps_symbols().await? {
+    for market in client.perps_symbols(None).await? {
         let r = market.rules;
         println!(
             "Perps {} {} tick={} step={} minimum notional={} max leverage={} tiers={:?}",

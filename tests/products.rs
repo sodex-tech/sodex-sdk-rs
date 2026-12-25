@@ -1,25 +1,36 @@
 #![cfg(feature = "http")]
 
+use ErrorKind::{BusinessRejected as Rejected, SubmissionUnknown as Unknown};
 use alloy::signers::Signer;
 use alloy::{primitives::Signature, signers::local::PrivateKeySigner};
 use http_body_util::{BodyExt, Full};
 use hyper::{
-    Request, Response,
+    Method, Request, Response,
     body::{Bytes, Incoming},
     service::service_fn,
 };
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use sodex_sdk::{
-    Address, B256, ErrorKind, Network, NetworkConfig,
+    Address, B256, ErrorKind, Market, Network, NetworkConfig,
+    mirror::{
+        MirrorClient,
+        types::{BridgeDepositOrder, DepositRefund, SignedDepositRefund},
+    },
     relayer::{RelayCall, RelayerClient, TransactionState},
     rewards::{RewardAction, RewardQuery, RewardsClient},
+    trading::{
+        TradingClient,
+        authorization::{Authorization, BuilderApproval, KeyPolicy, RegisterKey},
+        signing::prepare_revoke_key,
+    },
     wealth::{FundQuery, WealthClient},
 };
 use std::{
-    convert::Infallible,
+    future::Future,
     sync::atomic::{AtomicUsize, Ordering},
 };
+use tokio::{net::TcpListener, task::JoinHandle};
 
 struct CountingSigner(PrivateKeySigner, AtomicUsize);
 
@@ -39,9 +50,6 @@ impl Signer for CountingSigner {
         self.0.set_chain_id(chain_id);
     }
 }
-
-use tokio::net::TcpListener;
-
 const AUTH_VALIDATION: &[(&str, &str, ErrorKind)] = &[
     (
         "parameter",
@@ -90,12 +98,16 @@ const AUTH_VALIDATION: &[(&str, &str, ErrorKind)] = &[
         "perps: X-API-Nonce is invalid",
         ErrorKind::SubmissionUnknown,
     ),
+    ("key", "publicKey is invalid", Rejected),
+    ("builder-spot", "spot builder account not found", Rejected),
+    ("engine-suffix", "engine: publicKey is invalid", Unknown),
 ];
 
-#[tokio::test]
-async fn products_route_and_decode_service_envelopes() {
-    let signer = PrivateKeySigner::from_slice(&[0x28; 32]).unwrap();
-    let address = signer.address();
+async fn product_gateway<F, Fut>(handler: F) -> (NetworkConfig, JoinHandle<()>)
+where
+    F: Fn(Request<Incoming>) -> Fut + Clone + Send + 'static,
+    Fut: Future<Output = Option<Response<Full<Bytes>>>> + Send + 'static,
+{
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = NetworkConfig::new(Network::Mainnet)
         .with_gateway(&format!("http://{}", listener.local_addr().unwrap()))
@@ -103,9 +115,11 @@ async fn products_route_and_decode_service_envelopes() {
     let server = tokio::spawn(async move {
         loop {
             let (socket, _) = listener.accept().await.unwrap();
+            let handler = handler.clone();
             tokio::spawn(async move {
-                let service = service_fn(move |request| async move {
-                    Ok::<_, Infallible>(response(request, address).await)
+                let service = service_fn(move |request| {
+                    let reply = handler(request);
+                    async move { reply.await.ok_or("scripted connection drop") }
                 });
                 let _ = hyper::server::conn::http1::Builder::new()
                     .serve_connection(TokioIo::new(socket), service)
@@ -113,6 +127,36 @@ async fn products_route_and_decode_service_envelopes() {
             });
         }
     });
+    (config, server)
+}
+
+async fn scripted_post(
+    path: String,
+    wire: Value,
+    status: u16,
+    reply: &'static str,
+    check_headers: impl Fn(&hyper::HeaderMap) + Clone + Send + 'static,
+) -> (NetworkConfig, JoinHandle<()>) {
+    product_gateway(move |request| {
+        assert_eq!(request.method(), Method::POST);
+        assert_eq!(request.uri().path(), path);
+        check_headers(request.headers());
+        let wire = wire.clone();
+        async move {
+            assert_eq!(request_json(request.into_body()).await, wire);
+            let body = Full::new(Bytes::from_static(reply.as_bytes()));
+            Response::builder().status(status).body(body).ok()
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn products_route_and_decode_service_envelopes() {
+    let signer = PrivateKeySigner::from_slice(&[0x28; 32]).unwrap();
+    let address = signer.address();
+    let (config, server) =
+        product_gateway(move |request| async move { Some(response(request, address).await) }).await;
     let relayer = RelayerClient::new(config.clone()).unwrap();
     let call = RelayCall {
         target: Address::repeat_byte(4),
@@ -253,8 +297,7 @@ async fn products_route_and_decode_service_envelopes() {
     assert_eq!(incomplete.kind, ErrorKind::SubmissionUnknown);
     assert_eq!(incomplete.reference.as_deref(), Some("8"));
 
-    let trading = sodex_sdk::trading::TradingClient::new(config.clone()).unwrap();
-    use sodex_sdk::trading::authorization::{Authorization, KeyPolicy, RegisterKey};
+    let trading = TradingClient::new(config.clone()).unwrap();
     for name in ["ok-missing", "ok-null", "ok-object", "ok-markets"] {
         let request = Authorization::Register(RegisterKey {
             account_id: 42,
@@ -264,7 +307,7 @@ async fn products_route_and_decode_service_envelopes() {
             policy: KeyPolicy::Standard,
         });
         let result = trading.authorize(address, &request, &signer).await.unwrap();
-        assert_eq!(result["status"], "submitted");
+        assert_eq!(result.status, "submitted");
     }
     for (name, expected) in [
         ("zero-failed", ErrorKind::SubmissionUnknown),
@@ -339,18 +382,285 @@ async fn products_route_and_decode_service_envelopes() {
             .address,
         Address::repeat_byte(4)
     );
+    let trader = trading.trader(42, &signer);
+    let outcome = trader.revoke_api_key_both("dual-revoke").await;
+    assert_eq!(outcome.spot.unwrap().status, "submitted");
+    let error = outcome.perps.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::BusinessRejected);
+    assert!(error.message.contains("API key not found"));
+    for (id, detail) in [
+        ("101", "from msg"),
+        ("102", "from error"),
+        ("103", "from message"),
+    ] {
+        let error = rewards.lottery_job("sample-token", id).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::BusinessRejected);
+        assert_eq!(error.message, format!("rewards code -1: {detail}"));
+    }
     server.abort();
+}
+
+fn signed_headers(headers: &hyper::HeaderMap, prefix: &str) -> (u64, Signature) {
+    let nonce = headers["x-api-nonce"].to_str().unwrap().parse().unwrap();
+    let encoded = headers["x-api-sign"].to_str().unwrap();
+    assert_ne!(nonce, 0);
+    let signature = encoded.strip_prefix(prefix).unwrap().parse().unwrap();
+    (nonce, signature)
+}
+
+async fn request_json(body: Incoming) -> Value {
+    serde_json::from_slice(&body.collect().await.unwrap().to_bytes()).unwrap()
+}
+
+#[tokio::test]
+async fn single_market_registration_wire_contract_and_errors() {
+    use KeyPolicy::{Builder, DisabledPermissions, Standard};
+    use Market::{Perps, Spot};
+    const KEY: &str = "0xabcdef00000000000000000000000000000000cd";
+    const NONCE: u64 = 123;
+    let signer = PrivateKeySigner::from_slice(&[0x28; 32]).unwrap();
+    let owner = signer.address();
+    let builder = Builder(BuilderApproval { id: 456, fee: 10 });
+    let ok = r#"{"code":0}"#;
+    let existing = r#"{"code":-1,"error":"API public key already exists"}"#;
+    let engine = r#"{"code":-1,"error":"internal server error: engine error"}"#;
+    let engine_limit = r#"{"code":-1,"error":"Too many requests. Please try again later."}"#;
+    let quota = r#"{"code":429,"error":"Rate limit exceeded"}"#;
+    let contradictory = r#"{"code":0,"data":{"success":false}}"#;
+    let rejected = |detail| Some((Rejected, detail));
+    let unknown = |detail| Some((Unknown, detail));
+    for (policy, status, reply, expected) in [
+        (Standard, 200, ok, None),
+        (builder, 200, ok, None),
+        (DisabledPermissions(3), 200, ok, None),
+        (Standard, 200, existing, rejected("already exists")),
+        (Standard, 200, engine, unknown("internal server error")),
+        (Standard, 429, quota, rejected("Rate limit exceeded")),
+        (Standard, 429, engine_limit, unknown("Too many requests")),
+        (Standard, 200, contradictory, unknown("contradictory")),
+    ] {
+        let mut wire = json!({"accountID":42,"name":"desk","type":1,"publicKey":KEY,"expiresAt":0});
+        let expiry = 1_800_000_000_000_u64;
+        let builder = json!({"id":456,"fee":10});
+        let market = if matches!(policy, Standard) {
+            Spot
+        } else {
+            Perps
+        };
+        match policy {
+            Builder(_) => {
+                wire["builder"] = builder;
+                wire["expiresAt"] = json!(expiry);
+            }
+            DisabledPermissions(_) => wire["permissions"] = json!(3),
+            Standard => {}
+        }
+        let key = RegisterKey {
+            account_id: 42,
+            name: "desk".into(),
+            public_key: KEY.parse().unwrap(),
+            expires_at: wire["expiresAt"].as_u64().unwrap(),
+            policy,
+        };
+        let network = Network::Mainnet;
+        let chain = network.chain_id();
+        let digest = Authorization::Register(key.clone())
+            .digest(network, chain, NONCE)
+            .unwrap();
+        let path = format!("/api/v1/{}/accounts/api-keys", market.name());
+        let (config, server) = scripted_post(path, wire, status, reply, move |headers| {
+            assert_eq!(headers["x-api-chain"], chain.to_string());
+            let (nonce, signature) = signed_headers(headers, "0x02");
+            assert_eq!(nonce, NONCE);
+            assert_eq!(
+                signature.recover_address_from_prehash(&digest).unwrap(),
+                owner
+            );
+        })
+        .await;
+        let client = TradingClient::new(config).unwrap();
+        let result = client
+            .register_api_key_with_nonce(owner, market, &key, &signer, NONCE)
+            .await;
+        let reference = format!("{owner}:{}:register_api_key:{NONCE}", market.name());
+        if let Some((kind, detail)) = expected {
+            let error = result.unwrap_err();
+            assert_eq!(error.kind, kind, "{error}");
+            assert!(error.message.contains(detail), "{error}");
+            assert_eq!(error.reference.as_deref(), Some(reference.as_str()));
+        } else {
+            let receipt = result.unwrap();
+            assert_eq!(receipt.status, "submitted");
+            assert_eq!(receipt.reference, reference);
+            assert!(receipt.data.is_null() && receipt.items.is_empty());
+        }
+        server.abort();
+    }
+}
+
+const REFUND_EXPIRY: u64 = 1_800_000_000;
+const REFUND_NONCE: [u8; 16] = 0xabu128.to_be_bytes();
+
+fn rejected_deposit(payer: Address) -> BridgeDepositOrder {
+    let fixture = json!({"chain":"BASE_ETH","token":"BASE_USDC","txHash":"0xAbC","eventIndex":"",
+        "coinSymbol":"USDC","sender":payer,"receiver":"Custody","amount":"1","decimals":6,
+        "creditToSpot":false,"amlStatus":"Rejected"});
+    serde_json::from_value(fixture).unwrap()
+}
+
+#[tokio::test]
+async fn mirror_refund_signs_the_exact_request_and_classifies_outcomes() {
+    let signer = PrivateKeySigner::from_slice(&[0x28; 32]).unwrap();
+    let owner = signer.address();
+    let order = rejected_deposit(owner);
+    let refund = DepositRefund::from_rejected_order(&order, owner, REFUND_NONCE, REFUND_EXPIRY);
+    let refund = refund.unwrap();
+    let signed = refund.sign(&signer).await.unwrap();
+    signed.validate().unwrap();
+    let account = owner.to_checksum(None);
+    let message = format!(
+        "SoSoValue Custody Refund v2\naudience: sodex-mirror-server:prod\naccount: {account}\nchain: BASE_ETH\ntoken: BASE_USDC\ntxHash: 0xAbC\nn: \nto: {account}\nnonce: 000000000000000000000000000000ab\nexpiryTime: {REFUND_EXPIRY}"
+    );
+    let signature: Signature = signed.account_sign.parse().unwrap();
+    assert_eq!(signature.recover_address_from_msg(message).unwrap(), owner);
+    let wire = json!({"account":account,"chain":"BASE_ETH","token":"BASE_USDC","txHash":"0xAbC",
+        "eventIndex":"","refundAddress":account,"nonce":"000000000000000000000000000000ab",
+        "expiryTime":REFUND_EXPIRY.to_string(),"accountSign":signature.to_string()});
+    let send = r#"{"code":-1,"error":"send Mirror request: context deadline exceeded"}"#;
+    let missing = r#"{"code":-1,"error":"missing Mirror response data"}"#;
+    let rejected = r#"{"code":"-1","message":"invalid signature"}"#;
+    for (status, reply, detail) in [
+        (200, r#"{"code":0,"data":{}}"#, ""),
+        (422, rejected, "invalid signature"),
+        (200, send, "send Mirror request:"),
+        (200, missing, "missing Mirror response data"),
+        (200, r#"{"code":0}"#, "missing its data object"),
+        (0, "null", "gateway response unavailable"),
+    ] {
+        let path = "/api/v1/user/deposit/refund".into();
+        let (config, server) = scripted_post(path, wire.clone(), status, reply, |headers| {
+            assert_eq!(headers["content-type"], "application/json");
+        })
+        .await;
+        let mirror = MirrorClient::new(config).unwrap();
+        let result = mirror.submit_deposit_refund(&signed).await;
+        if detail.is_empty() {
+            assert_eq!(json!(result.unwrap()), json!({}));
+        } else {
+            let error = result.unwrap_err();
+            let kind = if status == 422 { Rejected } else { Unknown };
+            assert_eq!(error.kind, kind, "{error}");
+            assert!(error.message.contains(detail), "{error}");
+            assert_eq!(error.reference.as_deref(), Some("BASE_ETH:0xAbC:"));
+            assert_eq!(error.http_status, (status == 422).then_some(status));
+        }
+        server.abort();
+    }
+}
+
+#[test]
+fn mirror_refund_rejects_invalid_fields_and_recovery_bytes_before_transport() {
+    use alloy::primitives::U256;
+    use std::{
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
+    let payer = Address::repeat_byte(1);
+    let order = rejected_deposit(payer);
+    let build = |order, payer, expiry| {
+        DepositRefund::from_rejected_order(order, payer, REFUND_NONCE, expiry)
+    };
+    let invalid = ErrorKind::InvalidInput;
+    let mut accepted = order.clone();
+    accepted.aml_status = "Accepted".into();
+    let mut untrimmed = order.clone();
+    untrimmed.chain.insert(0, ' ');
+    for (invalid_order, who, expiry) in [
+        (&accepted, payer, REFUND_EXPIRY),
+        (&order, Address::ZERO, REFUND_EXPIRY),
+        (&order, payer, 0),
+        (&untrimmed, payer, REFUND_EXPIRY),
+    ] {
+        let error = build(invalid_order, who, expiry).unwrap_err();
+        assert_eq!(error.kind, invalid);
+    }
+    let refund = build(&order, payer, REFUND_EXPIRY).unwrap();
+    let other = Address::repeat_byte(7).to_string();
+    for (field, value) in [
+        ("txHash", "0xAbC "),
+        ("eventIndex", "7\n8"),
+        ("account", "bad payer"),
+        ("refundAddress", &other),
+        ("nonce", "000000000000000000000000000000AB"),
+        ("expiryTime", "01800000000"),
+    ] {
+        let mut wire = json!(refund);
+        wire[field] = json!(value);
+        let request: DepositRefund = serde_json::from_value(wire).unwrap();
+        assert_eq!(
+            request.signing_message().unwrap_err().kind,
+            invalid,
+            "{field}"
+        );
+    }
+    let mut bytes = Signature::new(U256::ONE, U256::ONE, false).as_bytes();
+    bytes[64] = 0x25;
+    let account_sign = alloy::hex::encode_prefixed(bytes);
+    assert!(account_sign.parse::<Signature>().is_ok());
+    let signed = SignedDepositRefund {
+        refund,
+        account_sign,
+    };
+    let mirror = MirrorClient::new(NetworkConfig::default()).unwrap();
+    // A ready error on the first poll proves that validation precedes transport.
+    let context = &mut Context::from_waker(Waker::noop());
+    let result = pin!(mirror.submit_deposit_refund(&signed)).poll(context);
+    assert!(
+        matches!(result, Poll::Ready(Err(e)) if e.kind == invalid && e.message.contains("accountSign"))
+    );
 }
 
 async fn response(request: Request<Incoming>, owner: Address) -> Response<Full<Bytes>> {
     const CHALLENGE: &str = "wallet challenge\n\nwhitespace preserved ";
     let (parts, body) = request.into_parts();
     let result = match parts.uri.path() {
+        path @ ("/api/v1/spot/accounts/api-keys" | "/api/v1/perps/accounts/api-keys") => {
+            assert_eq!(parts.method, Method::DELETE);
+            assert_eq!(
+                request_json(body).await,
+                json!({"accountID":42,"name":"dual-revoke"})
+            );
+            let spot = path.contains("/spot/");
+            let market = if spot { Market::Spot } else { Market::Perps };
+            let (nonce, signature) = signed_headers(&parts.headers, "0x01");
+            let action = prepare_revoke_key(Network::Mainnet, market, 42, "dual-revoke").unwrap();
+            let recovered = signature
+                .recover_address_from_prehash(&action.digest(nonce))
+                .unwrap();
+            assert_eq!(recovered, owner);
+            if spot {
+                json!({"code":0})
+            } else {
+                json!({"code":-1,"error":"API key not found"})
+            }
+        }
+
+        path if path.starts_with("/api/v1/lottery/job/") => {
+            assert_eq!(parts.method, Method::GET);
+            assert_eq!(parts.headers["authorization"], "Bearer sample-token");
+            match path.rsplit('/').next().unwrap() {
+                "101" => json!({"code":-1,"msg":"from msg","error":"ignored","message":"ignored"}),
+                "102" => json!({"code":-1,"error":"from error","message":"ignored"}),
+                "103" => json!({"code":-1,"message":"from message"}),
+                _ => unreachable!(),
+            }
+        }
+
         path if path.starts_with("/api/v1/user/") && path.ends_with("/api-keys") => {
             let request: Value =
                 serde_json::from_slice(&body.collect().await.unwrap().to_bytes()).unwrap();
             if request["name"] == "preflight" {
-                use sodex_sdk::trading::authorization::{Authorization, KeyPolicy, RegisterKey};
                 let nonce = 1_800_000_000_003;
                 let network = Network::Mainnet;
                 assert_eq!(
@@ -386,10 +696,8 @@ async fn response(request: Request<Incoming>, owner: Address) -> Response<Full<B
                 let digest = authorization
                     .digest(network, network.chain_id(), nonce)
                     .unwrap();
-                assert_eq!(
-                    signature.recover_address_from_prehash(&digest).unwrap(),
-                    owner
-                );
+                let recovered = signature.recover_address_from_prehash(&digest).unwrap();
+                assert_eq!(recovered, owner);
             }
             let name = request["name"].as_str().unwrap();
             if let Some((_, message, _)) = AUTH_VALIDATION.iter().find(|(case, _, _)| *case == name)

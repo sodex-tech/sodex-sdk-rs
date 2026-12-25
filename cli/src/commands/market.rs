@@ -9,12 +9,38 @@ use serde_json::{Map, Value, json};
 use sodex_sdk::trading::ws::{Channel, Event, EventStream, Subscription};
 use sodex_sdk::trading::{HistoryQuery, MarketQuery, TradingClient};
 use sodex_sdk::{Address, Error, ErrorKind, Market, NetworkConfig, Result};
-use std::time::Duration;
+use std::{
+    io::{self, Write as _},
+    time::Duration,
+};
+
+#[derive(Subcommand)]
+pub enum Gateway {
+    /// Read the gateway clock in Unix milliseconds.
+    Time,
+    /// Read the global trading status.
+    Status,
+    /// Read the weekly trading sessions for a market code.
+    TradingHours {
+        market: String,
+        #[arg(long)]
+        timestamp: u64,
+    },
+    /// Read the next eligible vault trading day for a coin.
+    NextTradingDay {
+        coin: String,
+        #[arg(long)]
+        timestamp: u64,
+    },
+}
 
 #[derive(Subcommand)]
 pub enum Trading {
     /// List market names and trading rules.
-    Markets,
+    Markets {
+        #[arg(long)]
+        symbol: Option<String>,
+    },
     /// Read an order book snapshot with bid and ask depth.
     Book {
         symbol: String,
@@ -139,6 +165,20 @@ pub enum StreamChannel {
     AccountEvent,
 }
 
+pub async fn gateway(config: NetworkConfig, command: Gateway) -> Result<Value> {
+    let client = TradingClient::new(config)?;
+    Ok(match command {
+        Gateway::Time => json!(client.server_time().await?),
+        Gateway::Status => json!(client.trading_status().await?),
+        Gateway::TradingHours { market, timestamp } => {
+            json!(client.trading_hours(&market, timestamp).await?)
+        }
+        Gateway::NextTradingDay { coin, timestamp } => {
+            json!(client.next_trading_day(&coin, timestamp).await?)
+        }
+    })
+}
+
 pub async fn trading(
     config: NetworkConfig,
     market: Market,
@@ -163,7 +203,7 @@ pub async fn trading(
 
     let client = TradingClient::new(config)?;
     let result = match command {
-        Trading::Markets => client.symbols_json(market).await?,
+        Trading::Markets { symbol } => client.symbols_json(market, symbol.as_deref()).await?,
         Trading::Book { symbol, limit } => {
             let book = client.order_book(market, &symbol, limit).await?;
             json!({"symbol":symbol, "best_bid":book.best_bid(), "best_ask":book.best_ask(), "book":book})
@@ -209,7 +249,15 @@ async fn stream(mut stream: EventStream, count: Option<u64>, seconds: Option<u64
                 connected.set(true);
             }
             let data = matches!(event, Event::Data { .. });
-            println!("{}", json!(event));
+            if let Err(error) = writeln!(io::stdout().lock(), "{}", json!(event)) {
+                if error.kind() == io::ErrorKind::BrokenPipe {
+                    return Ok(());
+                }
+                return Err(Error::new(
+                    ErrorKind::MissingConfiguration,
+                    format!("cannot write to stdout: {error}"),
+                ));
+            }
             if data && let Some(remaining) = &mut remaining {
                 *remaining -= 1;
                 if *remaining == 0 {

@@ -88,6 +88,15 @@ impl PreparedAction {
         self.batch.as_deref()
     }
 
+    /// Use the direct Spot endpoint for a prepared single placement or cancellation.
+    pub fn into_spot_single(mut self) -> Result<Self> {
+        let (kind, body) = self.single_order_body()?.spot_single()?;
+        self.preview["action"] = json!(kind.name());
+        self.kind = kind;
+        self.body = body;
+        Ok(self)
+    }
+
     pub fn payload_hash(&self) -> B256 {
         // Field order is part of the signed payload.
         keccak256(format!(

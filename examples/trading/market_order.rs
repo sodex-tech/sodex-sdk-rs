@@ -60,10 +60,12 @@ async fn main() -> common::Result {
         order.status, order.executed_qty
     );
     match kind {
-        OrderKind::MarketFunds { funds } => {
+        OrderKind::MarketFunds { funds } | OrderKind::MarketFundsWithProtection { funds, .. } => {
             println!("unspent quote before fees={}", funds - order.executed_value)
         }
-        OrderKind::MarketQuantity { quantity } | OrderKind::Limit { quantity, .. } => println!(
+        OrderKind::MarketQuantity { quantity }
+        | OrderKind::MarketQuantityWithProtection { quantity, .. }
+        | OrderKind::Limit { quantity, .. } => println!(
             "unfilled base={}",
             (quantity - order.executed_qty).max(Decimal::ZERO)
         ),

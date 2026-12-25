@@ -17,6 +17,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 sol! {
+    // Nova selects this type when the SDK sends X-API-Chain.
     struct UserSignedAddAPIKeyAction {
         uint64 chainID;
         uint64 nonce;

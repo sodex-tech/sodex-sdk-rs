@@ -4,7 +4,7 @@ use sodex_sdk::{Market, trading::TradingClient};
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = TradingClient::testnet()?;
     let requested = std::env::args().nth(1);
-    let symbols = client.perps_symbols().await?;
+    let symbols = client.perps_symbols(None).await?;
     let mut active = symbols
         .iter()
         .filter(|symbol| symbol.rules.status == "TRADING");
