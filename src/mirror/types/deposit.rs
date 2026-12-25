@@ -1,5 +1,34 @@
 use serde::{Deserialize, Serialize};
 
+/// Unsigned fields of a mainnet Mirror refund. Preserve the exact casing sent to Gateway.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DepositRefund {
+    pub account: String,
+    pub chain: String,
+    pub token: String,
+    pub tx_hash: String,
+    pub event_index: String,
+    pub refund_address: String,
+    /// 16 random bytes as 32 lowercase hex digits without a prefix.
+    pub nonce: String,
+    /// Canonical decimal Unix seconds. Set this within Mirror's 300-second expiry window.
+    pub expiry_time: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignedDepositRefund {
+    #[serde(flatten)]
+    pub refund: DepositRefund,
+    /// 0x-prefixed, 65-byte EIP-191 signature.
+    pub account_sign: String,
+}
+
+/// Gateway returns an empty object on acceptance. Read deposit status for completion.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DepositRefundResponse {}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserDepositAddress {

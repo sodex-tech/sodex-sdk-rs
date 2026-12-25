@@ -2,6 +2,7 @@ use crate::{Decimal, Market, Network, Result};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
+use std::fmt::Write as _;
 
 pub(super) mod authorization;
 pub(super) mod kind;
@@ -17,15 +18,18 @@ use self::{
     prepared::PreparedAction,
 };
 pub use orders::{
-    amend::{ModifyStop, ReplaceOrders, Replacement},
+    amend::{
+        DcaModification, ModifyOrders, ModifyStop, ReplaceOrders, Replacement, StopChanges,
+        StopModification,
+    },
     batch::prepare_batch,
     cancel::ScheduleCancel,
 };
-pub use risk::{Collateral, Leverage, Margin};
+pub use risk::{Collateral, Credit, Leverage, Margin};
 pub use strategies::{
     StrategyCancel,
-    dca::{Dca, DcaSchedule, ScheduleKind},
-    twap::Twap,
+    dca::{Dca, DcaChanges, DcaSchedule, ScheduleKind},
+    twap::{Twap, TwapTrigger},
 };
 
 #[cfg(feature = "http")]
@@ -35,10 +39,13 @@ pub use strategies::{DcaParams, TwapParams};
 pub enum AdvancedAction {
     Replace(ReplaceOrders),
     ModifyStop(ModifyStop),
+    ModifyStops(ModifyOrders<StopModification>),
+    ModifyDcas(ModifyOrders<DcaModification>),
     ScheduleCancel(ScheduleCancel),
     Leverage(Leverage),
     Margin(Margin),
     Collateral(Collateral),
+    Credit(Credit),
     StartTwap(Twap),
     CancelTwap(StrategyCancel),
     StartDca(Dca),
@@ -50,10 +57,13 @@ impl AdvancedAction {
         match self {
             Self::Replace(body) => orders::amend::replace(body, network, market),
             Self::ModifyStop(body) => orders::amend::modify_stop(body, network, market),
+            Self::ModifyStops(body) => orders::amend::modify_stops(body, network, market),
+            Self::ModifyDcas(body) => orders::amend::modify_dcas(body, network, market),
             Self::ScheduleCancel(body) => orders::cancel::schedule_cancel(body, network, market),
             Self::Leverage(body) => risk::leverage(body, network, market),
             Self::Margin(body) => risk::margin(body, network, market),
             Self::Collateral(body) => risk::collateral(body, network, market),
+            Self::Credit(body) => risk::credit(body, network, market),
             Self::StartTwap(body) => strategies::twap::prepare(body, network, market),
             Self::StartDca(body) => strategies::dca::prepare(body, network, market),
             Self::CancelTwap(body) => strategies::cancel(
@@ -83,6 +93,9 @@ fn prepare(
     let fields = serde_json::to_value(body).map_err(|e| invalid(e.to_string()))?;
     let reference = match &action {
         ActionKind::ModifyOrder(target) => target.value(),
+        ActionKind::ModifyStops(targets) | ActionKind::ModifyDcas(targets) => {
+            batch_reference(targets)
+        }
         ActionKind::CancelDcaOrder(id) | ActionKind::CancelTwapOrder(id) => id.to_string(),
         _ => format!("{}:{account}", action.name()),
     };
@@ -94,6 +107,17 @@ fn prepare(
         json!({"account_id":account,"parameters":fields,"reference":reference}),
         reference,
     )
+}
+
+pub(super) fn batch_reference(targets: &[orders::cancel::OrderReference]) -> String {
+    let mut reference = String::new();
+    for (index, target) in targets.iter().enumerate() {
+        if index != 0 {
+            reference.push(',');
+        }
+        write!(reference, "{target}").expect("writing to a String is infallible");
+    }
+    reference
 }
 
 fn perps(market: Market) -> Result<()> {
@@ -124,16 +148,6 @@ fn decimal<S: serde::Serializer>(
     serializer.collect_str(&value.normalize())
 }
 
-fn optional_decimal<S: serde::Serializer>(
-    value: &Option<crate::Decimal>,
-    serializer: S,
-) -> std::result::Result<S::Ok, S::Error> {
-    match value {
-        Some(value) => decimal(value, serializer),
-        None => serializer.serialize_none(),
-    }
-}
-
 /// Capture the original decimal text from a signing request, including JSON numbers.
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -156,10 +170,26 @@ fn exact_decimal<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<crate::
     DecimalInput::deserialize(d)?.exact()
 }
 
-fn optional_exact_decimal<'de, D: Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<Option<crate::Decimal>, D::Error> {
-    Option::<DecimalInput>::deserialize(d)?
-        .map(DecimalInput::exact)
-        .transpose()
+mod opt_decimal {
+    use super::{Decimal, DecimalInput, decimal};
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        value: &Option<Decimal>,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        match value {
+            Some(value) => decimal(value, serializer),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> std::result::Result<Option<Decimal>, D::Error> {
+        Option::<DecimalInput>::deserialize(d)?
+            .map(DecimalInput::exact)
+            .transpose()
+    }
 }

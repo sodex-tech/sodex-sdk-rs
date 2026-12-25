@@ -1,22 +1,69 @@
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
-fn invoke(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_sodex"))
+const OWNER: &str = "0x1111111111111111111111111111111111111111";
+const OFFLINE: &str = "http://127.0.0.1:1";
+
+fn command(args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sodex"));
+    command
         .env_remove("SODEX_GATEWAY_URL")
         .env_remove("SODEX_RPC_URL")
         .env_remove("SODEX_WS_URL")
-        .args(args)
-        .output()
-        .unwrap()
+        .args(args);
+    command
+}
+
+fn invoke(args: &[&str]) -> Output {
+    command(args).output().unwrap()
 }
 
 fn json(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn run_at(gateway: &str, args: &[&str]) -> Value {
+    let prefix: &[&str] = &["--format=json", "--gateway-url", gateway];
+    let output = invoke(&[prefix, args].concat());
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    json(&output)["data"].take()
+}
+
+#[test]
+fn closed_stdout_exits_successfully() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap();
+    for args in [
+        &["wallet", "list", path][..],
+        &["--format=json", "wallet", "list", path],
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = command(args).stdout(Stdio::from(writer)).output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
+    for args in [
+        &["--format=jsonl", "unknown-command"][..],
+        &[
+            "--format=json",
+            "perps",
+            "account",
+            OWNER,
+            "state",
+            "--symbol=BTC",
+        ],
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = command(args).stdout(Stdio::from(writer)).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(!output.stderr.is_empty(), "{output:?}");
+    }
 }
 
 #[test]
@@ -219,6 +266,21 @@ fn strategy_files_require_exact_decimal_values() {
 
 const CATALOG: &str = include_str!("fixtures/testnet-perps-symbols.json");
 
+fn spot_catalog() -> Value {
+    let mut catalog: Value = serde_json::from_str(CATALOG).unwrap();
+    let spot_fields = json!({
+        "baseCoinID":1, "baseCoinPrecision":null, "quoteCoinID":0,
+        "pricePrecision":0, "quantityPrecision":5, "buyLimitUpRatio":"5",
+        "sellLimitDownRatio":"0.8", "marketDeviationRatio":"0.1",
+        "makerFee":"0.00035", "takerFee":"0.00065"
+    });
+    catalog["data"][0]
+        .as_object_mut()
+        .unwrap()
+        .extend(spot_fields.as_object().unwrap().clone());
+    catalog
+}
+
 fn serve_route(listener: &TcpListener, path: &str, body: &str) {
     let (mut socket, _) = listener.accept().unwrap();
     let mut request = BufReader::new(&socket).lines().map(Result::unwrap);
@@ -243,6 +305,252 @@ fn serve_route(listener: &TcpListener, path: &str, body: &str) {
         body
     )
     .unwrap();
+}
+
+#[test]
+fn gateway_and_filtered_reads_use_the_expected_routes() {
+    let timestamp = 1_800_350_000_000_i64;
+    let timestamp_arg = format!("--timestamp={timestamp}");
+    let hours = json!({"market":"US","timezone":"America/New_York","referenceTimestamp":timestamp,
+        "weekStartDate":"2027-01-18","weekEndDate":"2027-01-24","currentSession":"PRE_MARKET",
+        "holidayCalendarYear":2027,"tradingHours":[]});
+    let next = json!({"coin":"CXMT","market":"CN","tradingDate":"2027-01-20",
+        "tradingStartTimestamp":1_800_405_000_000_i64});
+    let fee = json!({"makerFeeRate":"0.0002","takerFeeRate":"0.0005","feeTier":1,"stakingTier":2,"makerRebateTier":0});
+    let mut keys = json!([{"name":"desk+alpha","type":"standard","publicKey":OWNER,"expiresAt":0,"extraField":"keep"}]);
+    let raw_symbols = spot_catalog()["data"].take();
+
+    let cases: &[(&[&str], &str, Value)] = &[
+        (
+            &["gateway", "status"],
+            "/api/v1/status",
+            json!("RECOVERING"),
+        ),
+        (
+            &["gateway", "trading-hours", "US", &timestamp_arg],
+            &format!("/api/v1/public/trading-hours?market=US&timestamp={timestamp}"),
+            hours,
+        ),
+        (
+            &["gateway", "next-trading-day", "CXMT", &timestamp_arg],
+            &format!("/api/v1/public/next-trading-day?type=vault&coin=CXMT&timestamp={timestamp}"),
+            next,
+        ),
+        (
+            &[
+                "public",
+                OWNER,
+                "fee-rate",
+                "--market=perps",
+                "--symbol=BTC-USD",
+            ],
+            &format!("/api/v1/user/{OWNER}/fee-rate?market=perps&symbol=BTC-USD"),
+            fee,
+        ),
+        (
+            &["spot", "markets"],
+            "/api/v1/spot/markets/symbols",
+            raw_symbols.clone(),
+        ),
+        (
+            &[
+                "api-key",
+                "list",
+                "spot",
+                OWNER,
+                "--account-id=42",
+                "--name=desk+alpha",
+            ],
+            &format!("/api/v1/spot/accounts/{OWNER}/api-keys?accountID=42&name=desk%2Balpha"),
+            keys.take(),
+        ),
+    ];
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let gateway = format!("http://{}", listener.local_addr().unwrap());
+    let routes: Vec<_> = cases
+        .iter()
+        .map(|(_, route, data)| (route.to_string(), json!({"code":0,"data":data}).to_string()))
+        .collect();
+    let filtered_symbols = json!({"code":0,"data":raw_symbols}).to_string();
+    let mock = std::thread::spawn(move || {
+        serve_route(
+            &listener,
+            "/api/v1/time",
+            &json!({"code":0,"timestamp":timestamp}).to_string(),
+        );
+        serve_route(
+            &listener,
+            "/api/v1/spot/markets/symbols?symbol=BTC-USD",
+            &filtered_symbols,
+        );
+        for (route, body) in routes {
+            serve_route(&listener, &route, &body);
+        }
+    });
+    assert_eq!(run_at(&gateway, &["gateway", "time"]), timestamp);
+    assert_eq!(
+        run_at(&gateway, &["spot", "markets", "--symbol=BTC-USD"]),
+        raw_symbols
+    );
+    for (args, _, expected) in cases {
+        assert_eq!(&run_at(&gateway, args), expected, "{args:?}");
+    }
+    mock.join().unwrap();
+}
+
+#[test]
+fn direct_spot_order_previews_keep_the_protection_price_and_cancel_target() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let gateway = format!("http://{}", listener.local_addr().unwrap());
+    let mock = std::thread::spawn(move || {
+        let catalog = spot_catalog().to_string();
+        for _ in 0..3 {
+            serve_route(
+                &listener,
+                "/api/v1/spot/markets/symbols?symbol=BTC-USD",
+                &catalog,
+            );
+        }
+    });
+    for (size, field, value) in [
+        ("--quantity=0.01", "quantity", "0.01"),
+        ("--funds=20", "funds", "20"),
+    ] {
+        let data = run_at(
+            &gateway,
+            &[
+                "spot",
+                "order",
+                "place",
+                "BTC-USD",
+                "--account-id=42",
+                "--client-id=cli-market",
+                "--side=buy",
+                "--order-type=market",
+                "--price=10000",
+                "--time-in-force=ioc",
+                size,
+                "--direct",
+                "--dry-run",
+            ],
+        );
+        assert_eq!(data["action"], "newOrder");
+        assert_eq!(data["price"], "10000");
+        assert_eq!(data[field], value);
+    }
+    let cancel: &[&str] = &[
+        "order",
+        "cancel",
+        "BTC-USD",
+        "--account-id=42",
+        "--order-id=7",
+        "--cancel-id=cli-cancel",
+        "--direct",
+        "--dry-run",
+    ];
+    let data = run_at(&gateway, &[&["spot"], cancel].concat());
+    assert_eq!(data["action"], "cancelOrder");
+    assert_eq!(data["order_id"], 7);
+    mock.join().unwrap();
+
+    let prefix: &[&str] = &["--format=json", "--gateway-url", OFFLINE, "perps"];
+    let output = invoke(&[prefix, cancel].concat());
+    assert_eq!(output.status.code(), Some(1));
+    let error = json(&output)["error"].take();
+    assert_eq!(error["kind"], "invalid_input");
+    assert_eq!(
+        error["message"],
+        "--direct is only supported for Spot orders"
+    );
+}
+
+#[test]
+fn advanced_and_refund_files_have_offline_previews() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("request.json");
+    let file = path.to_str().unwrap();
+    for (kind, market, action, request) in [
+        (
+            "credit",
+            "perps",
+            "updateCredit",
+            json!({"accountID":42,"amount":"10"}),
+        ),
+        (
+            "modify-stops",
+            "perps",
+            "modifyOrders",
+            json!({"accountID":42,"orders":[{"symbolID":1,"orderID":7,"stop":{"stopPrice":"100"}}]}),
+        ),
+        (
+            "modify-dcas",
+            "spot",
+            "modifyOrders",
+            json!({"accountID":42,"orders":[{"symbolID":1,"orderID":8,"dca":{"amount":"20"}}]}),
+        ),
+    ] {
+        std::fs::write(&path, request.to_string()).unwrap();
+        let data = run_at(
+            OFFLINE,
+            &[market, "advanced", "action", kind, file, "--dry-run"],
+        );
+        assert_eq!(data["status"], "preview");
+        assert_eq!(data["action"], action);
+        assert_eq!(data["parameters"], request);
+    }
+    let refund = json!({"account":OWNER,"chain":"ETH","token":"USDC","txHash":"0x1234",
+        "eventIndex":"7","refundAddress":OWNER,"nonce":"0123456789abcdef0123456789abcdef","expiryTime":"1800350000"});
+    std::fs::write(&path, refund.to_string()).unwrap();
+    let data = run_at(OFFLINE, &["mirror", "deposit-refund", file, "--dry-run"]);
+    assert_eq!(data["status"], "preview");
+    assert_eq!(data["network"], "mainnet");
+    assert_eq!(data["refund"], refund);
+    assert_eq!(
+        data["signing_message"],
+        format!(
+            "SoSoValue Custody Refund v2\naudience: sodex-mirror-server:prod\naccount: {OWNER}\nchain: ETH\ntoken: USDC\ntxHash: 0x1234\nn: 7\nto: {OWNER}\nnonce: 0123456789abcdef0123456789abcdef\nexpiryTime: 1800350000"
+        )
+    );
+}
+
+#[test]
+fn api_key_previews_select_the_requested_markets() {
+    let register: &[&str] = &[
+        "api-key",
+        "register",
+        OWNER,
+        "desk",
+        "0x2222222222222222222222222222222222222222",
+        "--account-id=42",
+        "--dry-run",
+    ];
+    let mut dual = run_at(OFFLINE, register);
+    assert_eq!(dual["status"], "preview");
+    assert_eq!(dual["body"]["name"], "desk");
+    assert!(dual.get("market").is_none());
+    dual["market"] = json!("spot");
+    assert_eq!(
+        run_at(OFFLINE, &[register, &["--market=spot"]].concat()),
+        dual
+    );
+
+    let data = run_at(
+        OFFLINE,
+        &[
+            "api-key",
+            "revoke",
+            "both",
+            "desk",
+            "--account-id=42",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(data["status"], "preview");
+    for market in ["spot", "perps"] {
+        assert_eq!(data[market]["market"], market);
+        assert_eq!(data[market]["account_id"], 42);
+        assert_eq!(data[market]["api_key_name"], "desk");
+    }
 }
 
 #[test]
@@ -324,7 +632,7 @@ fn account_history_flags_reach_the_supported_gateway_routes() {
         );
         let mock =
             std::thread::spawn(move || serve_route(&listener, &route, r#"{"code":0,"data":[]}"#));
-        let output = invoke(&[
+        let mut args = vec![
             "--format=json",
             "--gateway-url",
             &gateway,
@@ -334,8 +642,11 @@ fn account_history_flags_reach_the_supported_gateway_routes() {
             kind,
             "--include-twaps",
             "--include-dcas=false",
-            "--include-funds",
-        ]);
+        ];
+        if market == "spot" {
+            args.push("--include-funds");
+        }
+        let output = invoke(&args);
         assert!(output.status.success(), "{output:?}");
         mock.join().unwrap();
     }
@@ -485,19 +796,19 @@ fn mirror_dry_run_labels_the_supplied_digest_as_unverified() {
 
 #[test]
 fn unsupported_read_filters_fail_before_connecting() {
-    const OWNER: &str = "0x1111111111111111111111111111111111111111";
     let invalid = |args: &[&str]| {
-        let mut command = vec!["--gateway-url", "http://127.0.0.1:1", "--format=json"];
+        let mut command = vec!["--gateway-url", OFFLINE, "--format=json"];
         command.extend_from_slice(args);
         let output = invoke(&command);
         assert!(!output.status.success(), "{args:?}");
-        assert_eq!(
-            json(&output)["error"]["kind"],
-            "invalid_input",
-            "{output:?}"
-        );
+        let error = json(&output)["error"].take();
+        assert_eq!(error["kind"], "invalid_input", "{output:?}");
+        error
     };
     for (kind, flag) in [
+        ("state", "--symbol=BTC"),
+        ("fee-rate", "--limit=1"),
+        ("fundings", "--include-dcas"),
         ("twap-history", "--symbol=BTC"),
         ("twap-trades", "--start-time=1"),
         ("dca-history", "--end-time=2"),
@@ -505,7 +816,29 @@ fn unsupported_read_filters_fail_before_connecting() {
         ("positions", "--limit=1"),
         ("liquidations", "--include-funds"),
     ] {
-        invalid(&["perps", "account", OWNER, kind, flag]);
+        let error = invalid(&["perps", "account", OWNER, kind, flag]);
+        let flag = flag.split('=').next().unwrap();
+        assert_eq!(error["message"], format!("{kind} does not accept {flag}"));
+    }
+    let error = invalid(&["perps", "account", OWNER, "trades", "--include-funds=true"]);
+    assert_eq!(
+        error["message"],
+        "--include-funds is only supported for Spot"
+    );
+    for (kind, flags, flag) in [
+        ("fee-rate", &[][..], "--market"),
+        (
+            "fee-rate",
+            &["--market=spot", "--account-id=42"],
+            "--account-id",
+        ),
+        ("fee-rate", &["--market=spot", "--limit=1"], "--limit"),
+        ("subaccounts", &["--market=perps"], "--market"),
+        ("subaccounts", &["--symbol=BTC-USD"], "--symbol"),
+    ] {
+        let args: &[&str] = &["public", OWNER, kind];
+        let error = invalid(&[args, flags].concat());
+        assert!(error["message"].as_str().unwrap().contains(flag), "{error}");
     }
     for kind in ["funds", "markets", "health"] {
         invalid(&["wealth", kind, "--query=x=y"]);

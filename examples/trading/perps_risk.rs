@@ -12,7 +12,7 @@ async fn main() -> common::Result {
     let client = TradingClient::testnet()?;
     common::trading::verify_account(&client.subaccounts(owner).await?, account)?;
     let market = client
-        .perps_symbols()
+        .perps_symbols(None)
         .await?
         .into_iter()
         .find(|m| m.rules.name == symbol)

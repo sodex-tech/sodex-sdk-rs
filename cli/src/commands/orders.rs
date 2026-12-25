@@ -1,11 +1,11 @@
-use super::wallet;
+use super::{invalid, wallet};
 
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use sodex_sdk::{
     Address, Decimal, Error, ErrorKind, Market, Result,
     trading::{
-        AccountQuery, HistoryQuery, TradingClient,
+        AccountQuery, HistoryQuery, Submission, TradingClient,
         signing::{
             CancelRequest, OrderKind, OrderReference, OrderRequest, PreparedAction, Side,
             TimeInForce, prepare_revoke_key,
@@ -27,6 +27,7 @@ pub enum Order {
         side: OrderSide,
         #[arg(long, value_enum, default_value = "limit")]
         order_type: Type,
+        /// Limit price or optional IOC market order protection price.
         #[arg(long, value_parser = super::parse_strict_decimal)]
         price: Option<Decimal>,
         #[arg(long, value_parser = super::parse_strict_decimal)]
@@ -37,6 +38,9 @@ pub enum Order {
         time_in_force: Option<Tif>,
         #[arg(long)]
         reduce_only: bool,
+        /// Use the direct single-order endpoint (Spot only).
+        #[arg(long)]
+        direct: bool,
         #[command(flatten)]
         auth: Write,
     },
@@ -60,6 +64,9 @@ pub enum Order {
         /// Unique cancellation request ID, required for Spot.
         #[arg(long)]
         cancel_id: Option<String>,
+        /// Use the direct single-order endpoint (Spot only).
+        #[arg(long)]
+        direct: bool,
         #[command(flatten)]
         target: Target,
         #[command(flatten)]
@@ -161,8 +168,12 @@ pub async fn run(client: &TradingClient, market: Market, command: Order) -> Resu
             funds,
             time_in_force,
             reduce_only,
+            direct,
             auth,
         } => {
+            if direct && market != Market::Spot {
+                return Err(invalid("--direct is only supported for Spot orders"));
+            }
             let order = match (order_type, price, quantity, funds, time_in_force) {
                 (Type::Limit, Some(price), Some(quantity), None, tif) => OrderKind::Limit {
                     price,
@@ -175,9 +186,15 @@ pub async fn run(client: &TradingClient, market: Market, command: Order) -> Resu
                 (Type::Market, None, None, Some(funds), None | Some(Tif::Ioc)) => {
                     OrderKind::MarketFunds { funds }
                 }
+                (Type::Market, Some(price), Some(quantity), None, None | Some(Tif::Ioc)) => {
+                    OrderKind::MarketQuantityWithProtection { quantity, price }
+                }
+                (Type::Market, Some(price), None, Some(funds), None | Some(Tif::Ioc)) => {
+                    OrderKind::MarketFundsWithProtection { funds, price }
+                }
                 _ => {
                     return Err(invalid(
-                        "limit orders need price and quantity; IOC market orders need either quantity or funds",
+                        "limit orders need price and quantity. IOC market orders need either quantity or funds and accept an optional --price for protection",
                     ));
                 }
             };
@@ -193,7 +210,13 @@ pub async fn run(client: &TradingClient, market: Market, command: Order) -> Resu
                 order,
                 reduce_only,
             };
-            submit_or_preview(client, &request.prepare(network, market, &symbol)?, auth).await
+            let action = request.prepare(network, market, &symbol)?;
+            let action = if direct {
+                action.into_spot_single()?
+            } else {
+                action
+            };
+            submit_or_preview(client, &action, auth).await
         }
         Order::Get {
             symbol,
@@ -217,9 +240,13 @@ pub async fn run(client: &TradingClient, market: Market, command: Order) -> Resu
             owner,
             account_id,
             cancel_id,
+            direct,
             target,
             auth,
         } => {
+            if direct && market != Market::Spot {
+                return Err(invalid("--direct is only supported for Spot orders"));
+            }
             let symbol = client.resolve_symbol(market, &symbol).await?;
             let target = target.reference();
             let request = CancelRequest {
@@ -228,6 +255,11 @@ pub async fn run(client: &TradingClient, market: Market, command: Order) -> Resu
                 target: target.clone(),
             };
             let action = request.prepare(network, market, &symbol)?;
+            let action = if direct {
+                action.into_spot_single()?
+            } else {
+                action
+            };
             let preview = auth.dry_run;
             let mut result = submit_or_preview(client, &action, auth).await?;
             if preview && let Some(owner) = owner {
@@ -285,7 +317,7 @@ pub enum ApiKey {
         #[arg(long)]
         name: Option<String>,
     },
-    /// Register a public signing address in both markets.
+    /// Register a public signing address in one market or both markets.
     Register {
         owner: Address,
         name: String,
@@ -300,6 +332,8 @@ pub enum ApiKey {
         builder_id: Option<u64>,
         #[arg(long, requires = "builder_id")]
         builder_fee: Option<u64>,
+        #[arg(long, value_enum)]
+        market: Option<MarketArg>,
         #[command(flatten)]
         auth: Write,
     },
@@ -320,17 +354,26 @@ pub enum ApiKey {
         owner: Address,
         #[arg(long)]
         account_id: Option<u64>,
+        #[arg(long)]
+        name: Option<String>,
     },
-    /// Revoke a named key in a single market using its owner signer.
+    /// Revoke a named key in one market or both markets using its owner signer.
     Revoke {
         #[arg(value_enum)]
-        market: MarketArg,
+        market: RevokeMarket,
         name: String,
         #[arg(long)]
         account_id: u64,
         #[command(flatten)]
         auth: Write,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum RevokeMarket {
+    Spot,
+    Perps,
+    Both,
 }
 
 pub async fn api_key(client: TradingClient, action: ApiKey) -> Result<Value> {
@@ -356,6 +399,7 @@ pub async fn api_key(client: TradingClient, action: ApiKey) -> Result<Value> {
             permissions,
             builder_id,
             builder_fee,
+            market,
             auth,
         } => {
             use sodex_sdk::trading::authorization::{
@@ -368,19 +412,14 @@ pub async fn api_key(client: TradingClient, action: ApiKey) -> Result<Value> {
             } else {
                 KeyPolicy::Standard
             };
-            authorize(
-                &client,
-                owner,
-                Authorization::Register(RegisterKey {
-                    account_id,
-                    name,
-                    public_key,
-                    expires_at,
-                    policy,
-                }),
-                auth,
-            )
-            .await
+            let key = RegisterKey {
+                account_id,
+                name,
+                public_key,
+                expires_at,
+                policy,
+            };
+            authorize(&client, owner, Authorization::Register(key), market, auth).await
         }
         ApiKey::ApproveBuilder {
             owner,
@@ -400,6 +439,7 @@ pub async fn api_key(client: TradingClient, action: ApiKey) -> Result<Value> {
                         fee: max_fee_rate,
                     },
                 },
+                None,
                 auth,
             )
             .await
@@ -408,7 +448,12 @@ pub async fn api_key(client: TradingClient, action: ApiKey) -> Result<Value> {
             market,
             owner,
             account_id,
-        } => client.api_keys_json(market.into(), owner, account_id).await,
+            name,
+        } => {
+            client
+                .api_keys_json(market.into(), owner, account_id, name.as_deref())
+                .await
+        }
         ApiKey::Revoke {
             market,
             name,
@@ -420,11 +465,73 @@ pub async fn api_key(client: TradingClient, action: ApiKey) -> Result<Value> {
                     "revocation requires the master wallet; omit the API key name",
                 ));
             }
+            let market = match market {
+                RevokeMarket::Spot => Market::Spot,
+                RevokeMarket::Perps => Market::Perps,
+                RevokeMarket::Both => return revoke_both(&client, account_id, &name, auth).await,
+            };
             let prepared =
-                prepare_revoke_key(client.config().network(), market.into(), account_id, &name)?;
+                prepare_revoke_key(client.config().network(), market, account_id, &name)?;
             submit_or_preview(&client, &prepared, auth).await
         }
     }
+}
+
+async fn revoke_both(
+    client: &TradingClient,
+    account_id: u64,
+    name: &str,
+    auth: Write,
+) -> Result<Value> {
+    if auth.dry_run {
+        let network = client.config().network();
+        let spot = prepare_revoke_key(network, Market::Spot, account_id, name)?;
+        let perps = prepare_revoke_key(network, Market::Perps, account_id, name)?;
+        return Ok(json!({"status":"preview", "spot":spot.preview(), "perps":perps.preview()}));
+    }
+    let path = auth
+        .keystore
+        .as_deref()
+        .ok_or_else(|| invalid("a master keystore is required"))?;
+    let signer = wallet::load(path)?;
+    let outcomes = client
+        .trader(account_id, &signer)
+        .revoke_api_key_both(name)
+        .await;
+    Ok(dual_revocation_json(outcomes))
+}
+
+fn dual_revocation_json(outcomes: sodex_sdk::trading::trader::DualRevocation) -> Value {
+    let status = match (&outcomes.spot, &outcomes.perps) {
+        (Ok(_), Ok(_)) => "submitted",
+        (Err(spot), Err(perps)) => {
+            if spot.kind == ErrorKind::SubmissionUnknown
+                || perps.kind == ErrorKind::SubmissionUnknown
+            {
+                "unknown"
+            } else {
+                "rejected"
+            }
+        }
+        _ => "partial",
+    };
+    let item = |market: Market, outcome: Result<Submission>| match outcome {
+        Ok(submission) => {
+            json!({"market":market, "status":submission.status, "submission":submission})
+        }
+        Err(error) => {
+            let status = if error.kind == ErrorKind::SubmissionUnknown {
+                "unknown"
+            } else {
+                "rejected"
+            };
+            json!({"market":market, "status":status, "error":error})
+        }
+    };
+    json!({
+        "status":status,
+        "items":[item(Market::Spot, outcomes.spot), item(Market::Perps, outcomes.perps)]
+    })
 }
 
 pub async fn check_account(
@@ -462,7 +569,7 @@ pub async fn check_account(
     let signer = wallet::load(&keystore)?.address();
     if let Some(name) = api_key_name {
         let keys = client
-            .api_keys_json(market, owner, Some(account_id))
+            .api_keys_json(market, owner, Some(account_id), None)
             .await?;
         let matches = keys.as_array().is_some_and(|keys| {
             keys.iter().any(|key| {
@@ -510,23 +617,25 @@ pub(crate) async fn submit_or_preview(
     ))
 }
 
-fn invalid(message: &str) -> Error {
-    Error::new(ErrorKind::InvalidInput, message)
-}
-
 async fn authorize(
     client: &TradingClient,
     owner: Address,
     action: sodex_sdk::trading::authorization::Authorization,
+    market: Option<MarketArg>,
     auth: Write,
 ) -> Result<Value> {
+    use sodex_sdk::trading::authorization::Authorization;
     if auth.api_key_name.is_some() {
         return Err(invalid(
             "authorization requires the master wallet; omit the API key name",
         ));
     }
-    let preview = action.preview(client.config().network(), owner)?;
+    let market = market.map(Market::from);
+    let mut preview = action.preview(client.config().network(), owner)?;
     if auth.dry_run {
+        if let Some(market) = market {
+            preview["market"] = json!(market);
+        }
         return Ok(preview);
     }
     let path = auth
@@ -534,5 +643,43 @@ async fn authorize(
         .as_deref()
         .ok_or_else(|| invalid("a master keystore is required"))?;
     let signer = wallet::load(path)?;
-    client.authorize(owner, &action, &signer).await
+    match (action, market) {
+        (action, None) => Ok(json!(client.authorize(owner, &action, &signer).await?)),
+        (Authorization::Register(key), Some(market)) => Ok(json!(
+            client
+                .register_api_key(owner, market, &key, &signer)
+                .await?
+        )),
+        (Authorization::Builder { .. }, Some(_)) => {
+            Err(invalid("builder approval applies to both markets"))
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn dual_revocation_status_preserves_unknown_outcomes() {
+    use sodex_sdk::trading::trader::DualRevocation;
+
+    let ok = || {
+        Ok(Submission {
+            status: "submitted",
+            reference: "revoke".into(),
+            data: Value::Null,
+            items: Vec::new(),
+        })
+    };
+    let rejected = || Err(Error::new(ErrorKind::BusinessRejected, "rejected"));
+    let unknown = || Err(Error::new(ErrorKind::SubmissionUnknown, "unknown"));
+
+    for (spot, perps, expected) in [
+        (ok(), ok(), "submitted"),
+        (ok(), rejected(), "partial"),
+        (rejected(), rejected(), "rejected"),
+        (unknown(), unknown(), "unknown"),
+        (unknown(), rejected(), "unknown"),
+    ] {
+        let json = dual_revocation_json(DualRevocation { spot, perps });
+        assert_eq!(json["status"], expected);
+    }
 }

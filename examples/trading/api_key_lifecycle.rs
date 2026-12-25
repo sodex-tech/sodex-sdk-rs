@@ -38,7 +38,7 @@ async fn main() -> common::Result {
                 println!("{} {}", market.name(), action.preview());
                 if let Some(signer) = &master
                     && client
-                        .account_api_keys(market, owner, Some(account))
+                        .account_api_keys(market, owner, Some(account), None)
                         .await?
                         .iter()
                         .any(|k| k.name == name)
@@ -89,7 +89,7 @@ async fn main() -> common::Result {
     let client = TradingClient::testnet()?;
     for market in [Market::Spot, Market::Perps] {
         if client
-            .account_api_keys(market, owner, Some(account_id))
+            .account_api_keys(market, owner, Some(account_id), None)
             .await?
             .iter()
             .any(|key| key.name == name)
@@ -117,7 +117,7 @@ async fn main() -> common::Result {
             }
             for (index, market) in markets.into_iter().enumerate() {
                 if let Ok(keys) = client
-                    .account_api_keys(market, owner, Some(account_id))
+                    .account_api_keys(market, owner, Some(account_id), None)
                     .await
                 {
                     observed[index] |= present(&keys);
@@ -181,7 +181,7 @@ async fn delegated_trade(mut args: impl Iterator<Item = String>) -> common::Resu
     }
     let agent = options.signer("SODEX_API_PRIVATE_KEY")?;
     if !client
-        .account_api_keys(t.market, t.owner, Some(t.account))
+        .account_api_keys(t.market, t.owner, Some(t.account), None)
         .await?
         .iter()
         .any(|k| k.name == name && k.public_key.parse::<Address>().ok() == Some(agent.address()))
@@ -230,7 +230,7 @@ async fn verify_revoked(
             for (market, wallet_keys) in [(Market::Spot, after.spot), (Market::Perps, after.perps)]
             {
                 let keys = client
-                    .account_api_keys(market, owner, Some(account_id))
+                    .account_api_keys(market, owner, Some(account_id), None)
                     .await?;
                 found |= keys.iter().chain(&wallet_keys).any(|key| key.name == name);
             }

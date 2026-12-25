@@ -3,6 +3,47 @@ use crate::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TradingHours {
+    pub market: String,
+    pub timezone: String,
+    pub reference_timestamp: i64,
+    pub week_start_date: String,
+    pub week_end_date: String,
+    pub current_session: String,
+    pub holiday_calendar_year: i32,
+    pub trading_hours: Vec<TradingDay>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TradingDay {
+    pub trading_date: String,
+    pub is_holiday: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub holiday_name: String,
+    pub sessions: Vec<TradingSession>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TradingSession {
+    pub session: String,
+    pub start_timestamp: i64,
+    pub end_timestamp: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NextTradingDay {
+    pub coin: String,
+    pub market: String,
+    pub trading_date: String,
+    /// Vault cutoff at 08:30 Asia/Shanghai on the trading date, in Unix milliseconds.
+    pub trading_start_timestamp: i64,
+}
+
 /// Compatibility model shared by both markets. Use SpotSymbol or PerpsSymbol for schema validation.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

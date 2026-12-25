@@ -124,6 +124,10 @@ pub struct PerpsLiquidationBalance {
     pub coin: String,
     pub amount: Decimal,
     pub price: Decimal,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub margin_ratio: Option<Decimal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collateral_value: Option<Decimal>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -134,4 +138,8 @@ pub struct PerpsLiquidationPosition {
     pub size: Decimal,
     pub mark_price: Decimal,
     pub liquidation_price: Decimal,
+    #[serde(rename = "unrealizedPnL", skip_serializing_if = "Option::is_none")]
+    pub unrealized_pnl: Option<Decimal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maintenance_margin: Option<Decimal>,
 }

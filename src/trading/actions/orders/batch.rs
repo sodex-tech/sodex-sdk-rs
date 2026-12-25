@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 #[cfg(test)]
 mod tests;
 
+// Matches the gateway and Nova transaction limit so oversized batches fail before signing.
 pub const MAX_BATCH_SIZE: usize = 100;
 
 pub(in crate::trading) fn check_batch_size(count: usize) -> Result<()> {
@@ -105,6 +106,50 @@ impl OrderBody {
         };
         PreparedAction::new(network, market, name, &self, preview, reference)
             .map(|action| action.with_order_body(self))
+    }
+
+    pub(in crate::trading::actions) fn spot_single(&self) -> Result<(ActionKind, String)> {
+        #[derive(Serialize)]
+        struct Single<T> {
+            #[serde(rename = "accountID")]
+            account_id: u64,
+            #[serde(flatten)]
+            item: T,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            builder: Option<OrderBuilder>,
+        }
+
+        let (kind, body) = match self {
+            Self::SpotOrder {
+                account_id,
+                orders,
+                builder,
+            } if orders.len() == 1 => (
+                ActionKind::NewOrder,
+                serde_json::to_string(&Single {
+                    account_id: *account_id,
+                    item: &orders[0],
+                    builder: *builder,
+                }),
+            ),
+            Self::SpotCancel {
+                account_id,
+                cancels,
+            } if cancels.len() == 1 => (
+                ActionKind::CancelOrder,
+                serde_json::to_string(&Single {
+                    account_id: *account_id,
+                    item: &cancels[0],
+                    builder: None,
+                }),
+            ),
+            _ => {
+                return Err(invalid(
+                    "direct submission requires one Spot order or cancellation",
+                ));
+            }
+        };
+        Ok((kind, body.map_err(|error| invalid(error.to_string()))?))
     }
 
     fn append(&mut self, other: &Self) -> Result<()> {

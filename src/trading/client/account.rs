@@ -78,9 +78,31 @@ impl TradingClient {
             DcaHistory => &["dcas", "history"],
             DcaTrades => &["dcas", "trades"],
         });
-        let history_market = matches!(kind, OrderHistory | Trades).then_some(market);
-        self.get_market(market, &route, &query.params(history_market))
-            .await
+        let account = HistoryQuery {
+            account_id: query.account_id,
+            ..Default::default()
+        };
+        let projected = match kind {
+            State | Balances | Positions => account,
+            Orders | Twaps | Dcas | FeeRate => HistoryQuery {
+                symbol: query.symbol,
+                ..account
+            },
+            TwapHistory | TwapTrades | DcaHistory | DcaTrades | Liquidations => HistoryQuery {
+                limit: query.limit,
+                ..account
+            },
+            PositionHistory | Fundings => HistoryQuery {
+                symbol: query.symbol,
+                account_id: query.account_id,
+                ..query.time_range()
+            },
+            OrderHistory | Trades => HistoryQuery {
+                include_funds: query.include_funds.filter(|_| market == Market::Spot),
+                ..query.clone()
+            },
+        };
+        self.get_market(market, &route, &projected).await
     }
 
     pub async fn spot_balances(

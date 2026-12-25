@@ -85,7 +85,10 @@ pub struct AnnouncementArticle {
     pub style: String,
     #[serde(rename = "title")]
     pub title: String,
-    #[serde(rename = "label_names")]
+    #[serde(
+        rename = "label_names",
+        deserialize_with = "crate::serde_helpers::vec_or_null"
+    )]
     pub label_names: Vec<String>,
     #[serde(rename = "startTime")]
     pub start_time: i64,
@@ -99,7 +102,10 @@ pub struct AnnouncementArticle {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct AnnouncementList {
-    #[serde(rename = "articles")]
+    #[serde(
+        rename = "articles",
+        deserialize_with = "crate::serde_helpers::vec_skip_null"
+    )]
     pub articles: Vec<AnnouncementArticle>,
     #[serde(rename = "page")]
     pub page: i64,

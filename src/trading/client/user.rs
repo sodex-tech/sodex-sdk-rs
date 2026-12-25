@@ -1,8 +1,7 @@
-use super::{HistoryQuery, TradingClient};
+use super::TradingClient;
 
-use crate::Market;
-use crate::trading::models::rest::user as model;
-use crate::{Address, Result, transport};
+use crate::trading::models::rest::{account::FeeRate, user as model};
+use crate::{Address, Market, Result, transport};
 
 use serde_json::Value;
 
@@ -35,16 +34,26 @@ impl TradingClient {
         query: &[(&str, &str)],
     ) -> Result<Value> {
         use UserQuery::*;
-        let address = address.to_string();
-        let mut route = vec!["api", "v1", "user", &address];
-        route.extend_from_slice(match kind {
+        let tail: &[&str] = match kind {
             Subaccounts => &["subaccounts"],
             EvmBalances => &["evm-balances"],
             Builders => &["builders"],
             BuilderSummary => &["builder", "summary"],
             BuilderDailyChart => &["builder", "daily-chart"],
             RateLimit => &["ratelimit"],
-        });
+        };
+        self.get_user(address, tail, query).await
+    }
+
+    async fn get_user(
+        &self,
+        user: Address,
+        tail: &[&str],
+        query: &[(&str, &str)],
+    ) -> Result<Value> {
+        let address = user.to_string();
+        let mut route = vec!["api", "v1", "user", &address];
+        route.extend_from_slice(tail);
         self.get(self.config.gateway(), &route, &query).await
     }
 
@@ -73,6 +82,18 @@ impl TradingClient {
 
     pub async fn evm_balances(&self, address: Address) -> Result<model::EVMAccountBalances> {
         transport::decode_data(self.user_json(address, UserQuery::EvmBalances, &[]).await?)
+    }
+
+    /// Read the wallet's fee rates for a market, optionally scoped to a symbol.
+    pub async fn user_fee_rate(
+        &self,
+        market: Market,
+        user: Address,
+        symbol: Option<&str>,
+    ) -> Result<FeeRate> {
+        let mut query = vec![("market", market.name())];
+        query.extend(symbol.map(|symbol| ("symbol", symbol)));
+        transport::decode_data(self.get_user(user, &["fee-rate"], &query).await?)
     }
 
     pub async fn builders(&self, address: Address) -> Result<model::Builders> {
@@ -131,35 +152,39 @@ impl TradingClient {
         owner: Address,
         account_id: Option<u64>,
     ) -> Result<Value> {
-        self.api_keys_json(market, owner, account_id).await
+        self.api_keys_json(market, owner, account_id, None).await
     }
 
-    /// Read the gateway JSON payload, including unmodeled fields.
+    /// Read the gateway JSON payload for an account's API keys, optionally filtered by name.
     pub async fn api_keys_json(
         &self,
         market: Market,
         owner: Address,
         account_id: Option<u64>,
+        name: Option<&str>,
     ) -> Result<Value> {
+        let account_id = account_id.map(|id| id.to_string());
+        let query: Vec<_> = [("accountID", account_id.as_deref()), ("name", name)]
+            .into_iter()
+            .filter_map(|(key, value)| value.map(|value| (key, value)))
+            .collect();
         self.get_market(
             market,
             &["accounts", &owner.to_string(), "api-keys"],
-            &HistoryQuery {
-                account_id,
-                ..Default::default()
-            },
+            &query,
         )
         .await
     }
 
-    /// Read the API key registrations attached to one account and market.
+    /// Read the API key registrations attached to one account and market, optionally filtered by name.
     pub async fn account_api_keys(
         &self,
         market: Market,
         owner: Address,
         account_id: Option<u64>,
+        name: Option<&str>,
     ) -> Result<Vec<model::AccountApiKey>> {
-        transport::decode_data(self.api_keys_json(market, owner, account_id).await?)
+        transport::decode_data(self.api_keys_json(market, owner, account_id, name).await?)
     }
 
     /// Compatibility raw query. For typed results see [Self::registered_api_keys].

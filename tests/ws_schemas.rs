@@ -2,9 +2,18 @@
 
 use serde_json::{Value, json};
 use sodex_sdk::{
-    ErrorKind, Market,
-    trading::{ws::Event, ws_types::StreamData},
+    ErrorKind, Market, NetworkConfig,
+    trading::{
+        ws::{Channel, Event, EventStream, Subscription},
+        ws_types::StreamData,
+    },
 };
+
+const USER: &str = "0xabcdef0000000000000000000000000000000000";
+
+fn raw_subscription(channel: Channel, params: Value) -> sodex_sdk::Result<Subscription> {
+    Subscription::new(channel, serde_json::from_value(params).unwrap())
+}
 
 fn decode(market: Market, channel: &str, kind: &str, data: Value) -> sodex_sdk::Result<StreamData> {
     Event::Data {
@@ -14,6 +23,143 @@ fn decode(market: Market, channel: &str, kind: &str, data: Value) -> sodex_sdk::
     }
     .typed_data(market)
     .map(Option::unwrap)
+}
+
+#[test]
+fn subscription_builders_match_gateway_wire_shapes() {
+    use Subscription as S;
+    let symbols = &["BTC-USD", "ETH-USD"];
+    let (user, id) = (USER.parse().unwrap(), Some(7));
+    macro_rules! shapes {
+        ($($request:expr => $channel:literal $(, $field:ident: $value:expr)*;)*) => {
+            $(assert_eq!(json!($request.unwrap()), json!({"channel":$channel $(, (stringify!($field)):$value)*}));)*
+        };
+    }
+    shapes! {
+        S::tickers(symbols) => "ticker", symbols: symbols;
+        S::mini_tickers(symbols) => "miniTicker", symbols: symbols;
+        S::book_tickers(symbols) => "bookTicker", symbols: symbols;
+        S::mark_prices(symbols) => "markPrice", symbols: symbols;
+        S::trades(symbols) => "trade", symbols: symbols;
+        S::all_tickers() => "allTicker";
+        S::all_mini_tickers() => "allMiniTicker";
+        S::all_book_tickers() => "allBookTicker";
+        S::all_mark_prices() => "allMarkPrice";
+        S::all_coin_prices() => "allCoinPrice";
+        S::coin_prices(&["BTC"]) => "coinPrice", coins: ["BTC"];
+        S::l2_book("BTC-USD") => "l2Book", symbol: "BTC-USD";
+        S::l2_book_with_options("BTC-USD", Some(20), Some("0.100".parse().unwrap())) =>
+            "l2Book", symbol: "BTC-USD",level: 20,tickSize: "0.1";
+        S::l4_book("BTC-USD", Some(20)) => "l4Book", symbol: "BTC-USD",level: 20;
+        S::candles("BTC-USD", "1m") => "candle", symbol: "BTC-USD",interval: "1m";
+        S::account_state(user, id, Some("500ms")) =>
+            "accountState", user: USER,accountID: 7,pushInterval: "500ms";
+        S::account_updates(user, id) => "accountUpdate", user: USER, accountID: 7;
+        S::account_order_updates(user, id, Some(symbols)) =>
+            "accountOrderUpdate", user: USER,accountID: 7,symbols: symbols;
+        S::account_trades(user, None, None) => "accountTrade", user: USER;
+        S::account_events(user, id) => "accountEvent", user: USER, accountID: 7;
+    }
+}
+
+#[test]
+fn subscriptions_validate_targets_and_channel_options() {
+    use Channel::*;
+    use Subscription as S;
+    let (user, symbol) = (USER.parse().unwrap(), "BTC-USD");
+    let invalid_kind = ErrorKind::InvalidInput;
+    let invalid =
+        |request: sodex_sdk::Result<S>| assert_eq!(request.unwrap_err().kind, invalid_kind);
+    for (channel, params) in [
+        (AccountState, json!({"user":USER,"accountId":7})),
+        (Trade, json!({"symbol":symbol,"symbols":[symbol]})),
+        (CoinPrice, json!({"coin":"BTC","coins":["BTC"]})),
+        (L2Book, json!({"symbol":symbol,"symbols":[symbol]})),
+        (CoinPrice, json!({"coins":["BTC","BTC"]})),
+        (Candle, json!({"symbol":symbol,"interval":"2m"})),
+        (Candle, json!({"symbol":symbol})),
+        (L2Book, json!({"symbol":symbol,"level":10})),
+        (L2Book, json!({"symbol":symbol,"tickSize":"0"})),
+    ] {
+        invalid(raw_subscription(channel, params));
+    }
+    let names: Vec<_> = (0..1001).map(|n| format!("TARGET-{n}")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    for count in [0, 1000, 1001] {
+        let names = &names[..count];
+        let invalid = Some(ErrorKind::InvalidInput);
+        for (result, fail) in [
+            (S::tickers(names), count != 1000),
+            (S::coin_prices(names), count != 1000),
+            (S::account_trades(user, None, Some(names)), count > 1000),
+        ] {
+            assert_eq!(result.err().map(|e| e.kind), invalid.filter(|_| fail));
+        }
+    }
+    let empty = S::account_trades(user, None, Some(&[])).unwrap();
+    assert_eq!(json!(empty)["symbols"], json!([]));
+    let candle = json!({"symbol":symbol,"interval":"1D"});
+    let book = json!({"symbol":symbol});
+    for (channel, mut params, allowed, rejected) in [
+        (Candle, candle, "2000ms", "1000ms"),
+        (L2Book, book, "500ms", "2000ms"),
+        (Ticker, json!({"symbols":[symbol]}), "3000ms", "500ms"),
+    ] {
+        params["pushInterval"] = json!(allowed);
+        raw_subscription(channel, params.clone()).unwrap();
+        params["pushInterval"] = json!(rejected);
+        invalid(raw_subscription(channel, params));
+    }
+    for level in [10, 20, 100, 500, 1000] {
+        S::l4_book(symbol, Some(level)).unwrap();
+    }
+    invalid(S::l4_book(symbol, Some(25)));
+    let params = |value| json!({"symbols":[symbol],"pushInterval":value});
+    raw_subscription(Ticker, params(Value::Null)).unwrap();
+    invalid(raw_subscription(Ticker, params(json!(500))));
+    for (request, expected) in [
+        (
+            S::l2_book(symbol).unwrap().with_push_interval("500ms"),
+            "500ms",
+        ),
+        (
+            S::candles(symbol, "1m")
+                .unwrap()
+                .with_push_interval("2000ms"),
+            "2000ms",
+        ),
+        (
+            S::tickers(&[symbol]).unwrap().with_push_interval("1000ms"),
+            "1000ms",
+        ),
+    ] {
+        assert_eq!(json!(request.unwrap())["pushInterval"], expected);
+    }
+    invalid(S::l2_book(symbol).unwrap().with_push_interval("2000ms"));
+    invalid(S::trades(&[symbol]).unwrap().with_push_interval("1000ms"));
+}
+
+#[test]
+fn stream_start_validates_final_command_and_unknown_pushes_keep_the_payload() {
+    use Channel::*;
+    let config = NetworkConfig::default();
+    let valid = Subscription::l2_book("BTC-USD").unwrap();
+    let large = Subscription::l2_book(&"é".repeat(16 * 1024)).unwrap();
+    for (mut request, channel, diagnostic) in [
+        (valid, Candle, "candle interval"),
+        (large, L2Book, "32768 bytes"),
+    ] {
+        request.channel = channel;
+        let result = EventStream::subscribe(&config, Market::Perps, request);
+        let error = result.err().unwrap();
+        assert_eq!(error.kind, ErrorKind::InvalidInput);
+        assert!(error.message.contains(diagnostic), "{error}");
+    }
+    let data = json!({"futureField":42});
+    assert!(
+        matches!(decode(Market::Perps, "trade", "future", data.clone()).unwrap(),
+        StreamData::Unknown(raw) if raw == data)
+    );
 }
 
 #[test]

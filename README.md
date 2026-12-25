@@ -40,7 +40,7 @@ use sodex_sdk::{Market, trading::TradingClient};
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> sodex_sdk::Result<()> {
     let client = TradingClient::testnet()?;
-    let markets = client.perps_symbols().await?;
+    let markets = client.perps_symbols(None).await?;
     let quotes = client.perps_tickers(Some("BTC-USD")).await?;
     let book = client.order_book(Market::Perps, "BTC-USD", Some(5)).await?;
     println!("{} markets, mark price {:?}, best bid {:?}",
@@ -92,7 +92,7 @@ async fn place_bid(
 }
 ```
 
-`Order::limit` uses GTC. Use `Order::ioc` for a price-capped IOC order, `market_quantity` for base quantity, or `market_funds` for quote amount. Each order gets a client ID when constructed. Set `.client_id(...)` to use your own strategy reference. Persist the ID before submission when recovery across restarts matters. Check each batch outcome and reconcile an unknown write using its original references.
+`Order::limit` uses GTC. Use `Order::ioc` for a price-capped IOC order, `market_quantity` for base quantity, or `market_funds` for quote amount. Market orders also accept `.with_protection_price(...)`. For single Spot requests on the direct endpoint, use `place_spot_order` and `cancel_spot_order` (or `PreparedAction::into_spot_single`). Each order gets a client ID when constructed. Set `.client_id(...)` to use your own strategy reference. Persist the ID before submission when recovery across restarts matters. Check each batch outcome and reconcile an unknown write using its original references.
 
 For perpetual stop and bracket orders, use `StopOrder::market` or `StopOrder::limit`. Set a bracket's Builder on the entry order with `.with_builder(...)`. Independent stops can use `place_stop_order_with_builder`. See the [bracket lifecycle](examples/trading/perps_bracket.rs).
 
@@ -115,7 +115,7 @@ sodex --network testnet perps order get '<MARKET_NAME>' \
 
 The preview performs zero signatures and writes. A prepared action can be previewed or signed directly in Rust. Actual trade submission requires an activated, funded testnet account and its master wallet or a registered API key. CLI write commands prompt for the password to the specified local keystore. Use `sodex perps order --help` for submission and cancellation options and `sodex check trading --help` for signer diagnostics.
 
-The SDK coordinates millisecond nonces per signer address within a process. For processes sharing a signing address, reserve unique millisecond nonces in one external allocator and pass them to `TradingClient::submit_with_nonce` and `TradingClient::authorize_with_nonce` for every write. Separate registered signing keys can each use the default allocator. When injecting a custom HTTP client, configure it without write retries or redirects. If a write returns `submission_unknown`, query by its original reference before making another trading decision.
+The SDK coordinates millisecond nonces per signer address within a process. For processes sharing a signing address, reserve unique millisecond nonces in one external allocator and pass them to `TradingClient::submit_with_nonce`, `TradingClient::authorize_with_nonce`, and `TradingClient::register_api_key_with_nonce` for every write. Separate registered signing keys can each use the default allocator. When injecting a custom HTTP client, configure it without write retries or redirects. If a write returns `submission_unknown`, query by its original reference before making another trading decision.
 
 ## Local wallets
 
@@ -168,8 +168,9 @@ Use the exchange's request schema for `advanced action` files. For example, a UT
 
 | Workflow | CLI entry |
 | --- | --- |
+| Gateway clock, status, and trading sessions | `gateway time`, `gateway status`, `gateway trading-hours`, `gateway next-trading-day` |
 | Trading account transfers and deposits from ValueChain | `transfer trading` and `transfer evm-deposit` |
-| External chain deposit and withdrawal status | `mirror deposit-status` and `mirror withdraw-status` |
+| External chain deposit and withdrawal status or AML refund | `mirror deposit-status`, `mirror withdraw-status`, and `mirror deposit-refund` |
 | Read or broadcast ValueChain transactions | `evm call`, `evm estimate-gas`, `evm broadcast`, `evm receipt` |
 | Fund discovery, portfolios, and escrow Vaults | `wealth funds`, `wealth user`, `wealth vault` |
 | Sponsored ValueChain submission and follow-up | `relayer submit` and `relayer status` |

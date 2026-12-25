@@ -3,18 +3,22 @@ use super::{
     receipts::{Submission, decode_submission},
 };
 
-use crate::trading::{
-    actions::{authorization::validate_key_name, kind::ActionKind},
-    signing::{Nonce, PreparedAction, Signer},
-};
 use crate::{
-    Address,
-    trading::actions::{authorization::Authorization, orders::validation::invalid},
+    Address, Error, ErrorKind, Market, Result,
+    trading::{
+        actions::{
+            authorization::{Authorization, RegisterKey, validate_key_name},
+            kind::ActionKind,
+            orders::validation::invalid,
+        },
+        signing::{Nonce, PreparedAction, Signer},
+    },
+    transport,
 };
-use crate::{Error, ErrorKind, Result, transport};
 
 use reqwest::{StatusCode, header};
-use serde_json::{Value, json};
+use serde_json::Value;
+use std::fmt::Write as _;
 
 impl TradingClient {
     /// Submit exactly one request using the prepared body. Configure injected HTTP clients without write retries or redirects.
@@ -112,8 +116,8 @@ impl TradingClient {
         owner: Address,
         authorization: &Authorization,
         signer: &impl Signer,
-    ) -> Result<Value> {
-        let nonce = crate::trading::signing::Nonce::for_signer(owner).next()?;
+    ) -> Result<Submission> {
+        let nonce = Nonce::for_signer(owner).next()?;
         self.authorize_with_nonce(owner, authorization, signer, nonce)
             .await
     }
@@ -125,7 +129,51 @@ impl TradingClient {
         authorization: &Authorization,
         signer: &impl Signer,
         nonce: u64,
-    ) -> Result<Value> {
+    ) -> Result<Submission> {
+        self.submit_authorization(owner, authorization, signer, nonce, None)
+            .await
+    }
+
+    /// Register an owner-signed API key through a single market's account endpoint.
+    pub async fn register_api_key(
+        &self,
+        owner: Address,
+        market: Market,
+        key: &RegisterKey,
+        signer: &impl Signer,
+    ) -> Result<Submission> {
+        let nonce = Nonce::for_signer(owner).next()?;
+        self.register_api_key_with_nonce(owner, market, key, signer, nonce)
+            .await
+    }
+
+    /// Register an API key using a millisecond nonce reserved for the owner's signing address.
+    pub async fn register_api_key_with_nonce(
+        &self,
+        owner: Address,
+        market: Market,
+        key: &RegisterKey,
+        signer: &impl Signer,
+        nonce: u64,
+    ) -> Result<Submission> {
+        self.submit_authorization(
+            owner,
+            &Authorization::Register(key.clone()),
+            signer,
+            nonce,
+            Some(market),
+        )
+        .await
+    }
+
+    async fn submit_authorization(
+        &self,
+        owner: Address,
+        authorization: &Authorization,
+        signer: &impl Signer,
+        nonce: u64,
+        market: Option<Market>,
+    ) -> Result<Submission> {
         use crate::transport::Gateway;
         if signer.address() != owner {
             return Err(invalid("authorization requires the account owner's wallet"));
@@ -140,40 +188,77 @@ impl TradingClient {
         };
         let owner = owner.to_string();
         let gateway = Gateway::with_client(self.config().clone(), self.http.clone());
-        let request = gateway
-            .post(&["api", "v1", "user", &owner, path], &body)?
+        let (request, reference) = if let Some(market) = market {
+            (
+                gateway.post(&["api", "v1", market.name(), "accounts", "api-keys"], &body)?,
+                format!(
+                    "{owner}:{}:{}:{nonce}",
+                    market.name(),
+                    authorization.action_name()
+                ),
+            )
+        } else {
+            (
+                gateway.post(&["api", "v1", "user", &owner, path], &body)?,
+                format!("{owner}:{}:{nonce}", authorization.action_name()),
+            )
+        };
+        let request = request
             .header("X-API-Chain", chain)
             .header("X-API-Nonce", nonce)
             .header("X-API-Sign", signature);
-        let reference = format!("{owner}:{}:{nonce}", authorization.action_name());
+        let add_context = |error| authorization_error(error, market);
         let envelope = gateway
             .envelope_with_http_error(request, Some(&reference), |error, body| {
                 let middleware_limit = body.is_some_and(|body| {
                     body["code"].as_i64() == Some(429)
                         && body["error"].as_str() == Some("Rate limit exceeded")
                 });
-                if (error.http_status == Some(429) && !middleware_limit)
-                    || body.is_none_or(|body| !body.is_object() || mentions_market(body))
-                {
+                let unknown = if market.is_some() {
+                    match error.http_status {
+                        Some(429) => !middleware_limit,
+                        _ => body.is_none_or(|body| {
+                            body["code"].as_i64().is_none_or(|code| code == 0)
+                                || registration_indeterminate(body)
+                        }),
+                    }
+                } else {
+                    (error.http_status == Some(429) && !middleware_limit)
+                        || body.is_none_or(|body| !body.is_object() || mentions_market(body))
+                };
+                if unknown {
                     error.kind = ErrorKind::SubmissionUnknown;
                 }
             })
             .await
-            .map_err(authorization_error)?;
-        // Only an explicit request-wide preflight rejection rules out partial execution.
-        let preflight = envelope["code"].as_i64() == Some(-1)
+            .map_err(|mut error| {
+                if market.is_some() && error.kind == ErrorKind::ConnectionFailed {
+                    error.kind = ErrorKind::SubmissionUnknown;
+                }
+                add_context(error)
+            })?;
+        // Only a request-wide preflight rejection rules out partial execution across two markets.
+        let preflight = market.is_none()
+            && envelope["code"].as_i64() == Some(-1)
             && envelope["data"].is_null()
             && envelope["error"]
                 .as_str()
                 .is_some_and(pre_dispatch_validation);
-        let data = Gateway::decode_envelope(envelope, Some(&reference)).map_err(|mut error| {
-            if !preflight {
-                error.kind = ErrorKind::SubmissionUnknown;
-            }
-            authorization_error(error)
-        })?;
-        if !data.is_null() && (!data.is_object() || authorization_failure(&data)) {
-            return Err(authorization_error(
+        let indeterminate = market.is_some() && registration_indeterminate(&envelope);
+        let contradictory_success = market.is_some() && !envelope["error"].is_null();
+        let data = Gateway::decode_envelope_with(envelope, Some(&reference), |_, _| indeterminate)
+            .map_err(|mut error| {
+                if market.is_none() && !preflight {
+                    error.kind = ErrorKind::SubmissionUnknown;
+                }
+                add_context(error)
+            })?;
+        // Single-market registration has an empty success envelope in both gateways.
+        if contradictory_success
+            || (!data.is_null()
+                && (market.is_some() || !data.is_object() || authorization_failure(&data)))
+        {
+            return Err(add_context(
                 Error::new(
                     ErrorKind::SubmissionUnknown,
                     "contradictory authorization result",
@@ -181,11 +266,49 @@ impl TradingClient {
                 .with_reference(reference),
             ));
         }
-        Ok(json!({"status":"submitted","reference":reference}))
+        Ok(Submission {
+            status: "submitted",
+            reference,
+            data,
+            items: Vec::new(),
+        })
     }
 }
 
+fn registration_indeterminate(envelope: &Value) -> bool {
+    if !envelope["data"].is_null()
+        || matches!(envelope["code"].as_i64(), Some(408 | 429 | 500..=599))
+    {
+        return true;
+    }
+    let Some(message) = envelope["error"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+    else {
+        return true;
+    };
+    // Gateway and RPC failures carry these diagnostics when the engine's outcome is unavailable.
+    let message = message.to_ascii_lowercase();
+    message.starts_with("internal server error:")
+        || message.starts_with("service unavailable")
+        || message.starts_with("gateway timeout")
+        || message.starts_with("engine unavailable")
+        || message.contains("deadline exceeded")
+        || message.ends_with("timed out")
+}
+
 fn pre_dispatch_validation(message: &str) -> bool {
+    if matches!(
+        message,
+        "expiresAt is invalid"
+            | "permissions is invalid"
+            | "publicKey is invalid"
+            | "user not found"
+            | "spot builder account not found"
+            | "perps builder USDC balance is insufficient"
+    ) {
+        return true;
+    }
     let message = message.to_ascii_lowercase();
     if [
         "spot:",
@@ -258,11 +381,16 @@ fn authorization_failure(data: &Value) -> bool {
             })
 }
 
-fn authorization_error(mut error: Error) -> Error {
+fn authorization_error(mut error: Error, market: Option<Market>) -> Error {
     if error.kind == ErrorKind::SubmissionUnknown {
-        error
-            .message
-            .push_str("; check both Spot and Perps authorizations");
+        if let Some(market) = market {
+            write!(error.message, "; check {} authorization", market.name())
+                .expect("writing to a String is infallible");
+        } else {
+            error
+                .message
+                .push_str("; check both Spot and Perps authorizations");
+        }
     }
     error
 }

@@ -1,13 +1,13 @@
 use alloy::{
-    primitives::{Signature, hex},
+    primitives::{Signature, hex, keccak256},
     signers::local::PrivateKeySigner,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use sodex_sdk::{
-    Address, Market, Network,
+    Address, ErrorKind, Market, Network,
     trading::{
         authorization::{Authorization, KeyPolicy, RegisterKey},
-        signing::{Nonce, OrderKind, OrderRequest, Side},
+        signing::{Nonce, OrderKind, OrderReference, OrderRequest, PreparedAction, Side},
         types::Symbol,
     },
 };
@@ -564,12 +564,11 @@ fn order_and_strategy_wire_fields_reject_excess_scale_with_permissive_metadata()
         minutes: 5,
         randomize: false,
         reduce_only: None,
+        trigger: None,
+        limit_price: None,
     };
-    assert!(
-        AdvancedAction::StartTwap(twap)
-            .prepare(Network::Testnet, Market::Spot)
-            .is_err()
-    );
+    let result = AdvancedAction::StartTwap(twap).prepare(Network::Testnet, Market::Spot);
+    assert_invalid(result, "decimal bounds");
     let dca: Dca = serde_json::from_value(serde_json::json!({"accountID":1,"symbolID":2,"side":1,"amount":"100","schedule":{"kind":"daily","hour":0},"randomize":false,"immediate":true})).unwrap();
     for request in [
         Dca {
@@ -585,10 +584,185 @@ fn order_and_strategy_wire_fields_reject_excess_scale_with_permissive_metadata()
             ..dca
         },
     ] {
-        assert!(
-            AdvancedAction::StartDca(request)
-                .prepare(Network::Testnet, Market::Spot)
-                .is_err()
+        let result = AdvancedAction::StartDca(request).prepare(Network::Testnet, Market::Spot);
+        assert_invalid(result, "decimal bounds");
+    }
+}
+
+fn assert_invalid(result: sodex_sdk::Result<PreparedAction>, diagnostic: &str) {
+    let error = result.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    assert!(error.message.contains(diagnostic), "{error}");
+}
+
+#[test]
+fn extended_action_signing_vectors() {
+    use Market::{Perps, Spot};
+    use sodex_sdk::trading::{
+        advanced::AdvancedAction::{Credit, ModifyDcas, ModifyStops, StartDca, StartTwap},
+        signing::{CancelRequest, OrderBuilder},
+        transfer::{Transfer, TransferCoin, TransferRoute},
+    };
+    let network = Network::Testnet;
+    let mut symbol: Symbol = serde_json::from_str(include_str!("fixtures/symbol.json")).unwrap();
+    let mut order: OrderRequest = serde_json::from_str(
+        r#"{"account_id":42,"client_order_id":"direct","side":"buy","reduce_only":false,"order":{"type":"market_quantity_with_protection","quantity":"0.00100","price":"9000.00"}}"#,
+    )
+    .unwrap();
+    let builder = OrderBuilder { id: 456, fee: 10 };
+    let direct = order
+        .prepare_with_builder(network, Spot, &symbol, builder)
+        .unwrap()
+        .into_spot_single();
+    let request = CancelRequest {
+        account_id: 42,
+        cancel_id: Some("cancel-direct".into()),
+        target: OrderReference::client_id("direct"),
+    };
+    let cancel = request
+        .prepare(network, Spot, &symbol)
+        .unwrap()
+        .into_spot_single();
+    order.order = serde_json::from_str(
+        r#"{"type":"market_funds_with_protection","funds":"20.00","price":"9000"}"#,
+    )
+    .unwrap();
+    let transfer = |route: TransferRoute| {
+        Transfer {
+            id: 321,
+            from_account_id: 42,
+            amount: "1.2500".parse().unwrap(),
+            route,
+            coin: serde_json::from_str::<TransferCoin>(r#"{"id":0,"name":"USDC","precision":6}"#)
+                .unwrap(),
+        }
+        .prepare(network)
+    };
+    let transfer_wire = |wire| transfer(serde_json::from_str(wire).unwrap());
+
+    // Reference digests were computed from the literal payloads with cast keccak and EIP-712.
+    let check = |action: sodex_sdk::Result<PreparedAction>, payload, digest| {
+        let action = action.unwrap();
+        let actual = format!(
+            r#"{{"type":"{}","params":{}}}"#,
+            action.action(),
+            action.body()
         );
+        assert_eq!(actual, payload);
+        assert_eq!(action.payload_hash(), keccak256(actual));
+        assert_eq!(action.digest(123).to_string(), digest);
+    };
+    macro_rules! vectors {
+        ($($action:expr => $payload:literal, $digest:literal;)*) => {
+            $(check($action, $payload, $digest);)*
+        };
+    }
+    macro_rules! prepare {
+        ($market:ident, $variant:ident, $input:literal) => {
+            $variant(serde_json::from_str($input).unwrap()).prepare(network, $market)
+        };
+    }
+    vectors! {
+        prepare!(Perps, Credit, r#"{"accountID":42,"amount":"-1.2500"}"#) =>
+            r#"{"type":"updateCredit","params":{"accountID":42,"amount":"-1.25"}}"#,
+            "0xdffb2301928ece591b09593f2e977d42f5273b402137218565718c36faba578d";
+        prepare!(Perps, ModifyStops, r#"{"orders":[{"stop":{"stopPrice":"10.00","quantity":1,"price":"9.00"},"orderID":8,"symbolID":7},{"stop":{"stopPrice":"11.0"},"clOrdID":"stop-client","symbolID":7}],"accountID":42}"#) =>
+            r#"{"type":"modifyOrders","params":{"accountID":42,"orders":[{"symbolID":7,"orderID":8,"stop":{"price":"9","quantity":"1","stopPrice":"10"}},{"symbolID":7,"clOrdID":"stop-client","stop":{"stopPrice":"11"}}]}}"#,
+            "0xbadd94d477ca167b6633b342801d8af665ea715968c6e5aeeb63705147f2eda8";
+        prepare!(Spot, ModifyDcas, r#"{"orders":[{"dca":{"randomize":true,"expiresAt":123456,"maxPrice":"10.0","minPrice":"9.00","schedule":{"day":3,"hour":2,"kind":"weekly"},"amount":"20.00"},"orderID":8,"symbolID":7}],"accountID":42}"#) =>
+            r#"{"type":"modifyOrders","params":{"accountID":42,"orders":[{"symbolID":7,"orderID":8,"dca":{"amount":"20","schedule":{"kind":"weekly","hour":2,"day":3},"minPrice":"9","maxPrice":"10","expiresAt":123456,"randomize":true}}]}}"#,
+            "0x68345075469daf3bd5d9a6b60ee24f1165f4c94d60f430cc1ed16c964d713261";
+        prepare!(Perps, StartTwap, r#"{"limitPrice":"10.00","trigger":{"a":true,"p":"9.00"},"reduceOnly":false,"randomize":true,"minutes":10080,"quantity":"2.00","side":1,"symbolID":7,"accountID":42}"#) =>
+            r#"{"type":"newTwapOrder","params":{"accountID":42,"symbolID":7,"side":1,"quantity":"2","minutes":10080,"randomize":true,"reduceOnly":false,"trigger":{"p":"9","a":true},"limitPrice":"10"}}"#,
+            "0x9123ff3777d798c917c69069077014a111a8a625d57f550c89861c9850d4e4e4";
+        prepare!(Spot, StartDca, r#"{"expiresAt":123456,"immediate":false,"randomize":true,"maxPrice":"10.00","minPrice":"9.00","schedule":{"hour":2,"kind":"daily"},"amount":"20.00","side":2,"symbolID":7,"accountID":42}"#) =>
+            r#"{"type":"newDcaOrder","params":{"accountID":42,"symbolID":7,"side":2,"amount":"20","schedule":{"kind":"daily","hour":2},"minPrice":"9","maxPrice":"10","randomize":true,"immediate":false,"expiresAt":123456}}"#,
+            "0x8a22cd5410f1291a8f42d56cda87fb7f675a81c5c1be64a19d7a84e98c60d60b";
+        direct =>
+            r#"{"type":"newOrder","params":{"accountID":42,"symbolID":1,"clOrdID":"direct","side":1,"type":2,"timeInForce":3,"price":"9000","quantity":"0.001","builder":{"id":456,"fee":10}}}"#,
+            "0x3c0c35d7e95684bf7fc4740e05a1f2618703a6dd32d3a3005638b83a1e41d119";
+        cancel =>
+            r#"{"type":"cancelOrder","params":{"accountID":42,"symbolID":1,"clOrdID":"cancel-direct","origClOrdID":"direct"}}"#,
+            "0xd90bdec75a257adf7403d8ae1b1276f1cfb64f673e8e283e6919308b69695905";
+        order.prepare(network, Spot, &symbol) =>
+            r#"{"type":"batchNewOrder","params":{"accountID":42,"orders":[{"symbolID":1,"clOrdID":"direct","side":1,"type":2,"timeInForce":3,"price":"9000","funds":"20"}]}}"#,
+            "0x66dfdaa40c61967919e557a28d58321860fb7e84a3a938d403b7a0a7a6f3b8fe";
+        transfer_wire(r#"{"internal":{"market":"spot","to_account_id":43}}"#) =>
+            r#"{"type":"transferAsset","params":{"id":321,"fromAccountID":42,"toAccountID":43,"coinID":0,"amount":"1.25","type":4}}"#,
+            "0x9cf80fd5ac929471d6a9f155a78b6423b95702947be6b444f99e27aed7847513";
+        transfer_wire(r#"{"subaccount":{"market":"perps","to_account_id":43}}"#) =>
+            r#"{"type":"transferAsset","params":{"id":321,"fromAccountID":42,"toAccountID":43,"coinID":0,"amount":"1.25","type":7}}"#,
+            "0xae75cfb070e4c4abeb6c34ee368af1a5406df14fbcbfbf06ddedb695e106cdb1";
+    }
+    for wire in [
+        r#"{"internal":{"market":"spot","to_account_id":0}}"#,
+        r#"{"subaccount":{"market":"perps","to_account_id":42}}"#,
+    ] {
+        assert_invalid(transfer_wire(wire), "distinct positive accounts");
+    }
+    let funds = r#"{"type":"market_funds_with_protection","funds":"20","price":"9000.01"}"#;
+    order.order = serde_json::from_str(funds).unwrap();
+    assert_invalid(order.prepare(network, Spot, &symbol), "protection price");
+    let mut cancel = request;
+    cancel.cancel_id = None;
+    order.side = Side::Sell;
+    order.order = serde_json::from_str(
+        r#"{"type":"market_quantity_with_protection","quantity":"0.01","price":"100"}"#,
+    )
+    .unwrap();
+    symbol.id = 0;
+    let invalid_place = order.prepare(network, Perps, &symbol);
+    for result in [invalid_place, cancel.prepare(network, Perps, &symbol)] {
+        assert_invalid(result, "symbol ID must be positive");
+    }
+    symbol.id = 1;
+    cancel.target = OrderReference::Id(0);
+    assert_invalid(cancel.prepare(network, Perps, &symbol), "order ID");
+    assert_invalid(order.prepare(network, Perps, &symbol), "notional");
+    order.reduce_only = true;
+    order.prepare(network, Perps, &symbol).unwrap();
+    let strategy = r#"{"accountID":42,"symbolID":1,"orderID":0}"#;
+    let cancel = sodex_sdk::trading::advanced::AdvancedAction::CancelDca;
+    let result = cancel(serde_json::from_str(strategy).unwrap()).prepare(network, Spot);
+    assert_invalid(result, "orderID must be positive");
+}
+
+#[test]
+fn modification_batches_validate_size_and_each_item() {
+    use sodex_sdk::trading::advanced::{AdvancedAction, AdvancedAction::*, StopModification};
+    let batch = |orders: Vec<Value>| json!({"accountID":42,"orders":orders});
+    let prepare = |action: AdvancedAction| action.prepare(Network::Testnet, Market::Perps);
+    for size in [0, 100, 101] {
+        let orders =
+            (1..=size).map(|id| json!({"symbolID":7,"orderID":id,"stop":{"stopPrice":"11"}}));
+        let result = prepare(ModifyStops(
+            serde_json::from_value(batch(orders.collect())).unwrap(),
+        ));
+        let expected = (size != 100).then_some(ErrorKind::InvalidInput);
+        assert_eq!(
+            result.err().map(|error| error.kind),
+            expected,
+            "size {size}"
+        );
+    }
+    for item in [
+        r#"{"symbolID":7,"orderID":8,"clOrdID":"both","stop":{"price":"10"}}"#,
+        r#"{"symbolID":7,"stop":{"price":"10"}}"#,
+    ] {
+        let error = serde_json::from_str::<StopModification>(item).unwrap_err();
+        assert!(error.to_string().contains("exactly one orderID or clOrdID"));
+    }
+    let stop = batch(vec![json!({"symbolID":7,"orderID":8,"stop":{}})]);
+    let action = ModifyStops(serde_json::from_value(stop).unwrap());
+    assert_invalid(prepare(action), "at least one");
+    let interval = json!({"schedule":{"kind":"interval","hour":4},"randomize":true});
+    for (id, patch, detail) in [
+        (8, json!({}), "at least one"),
+        (0, json!({"minPrice":"10"}), "order ID"),
+        (8, interval, "calendar schedule"),
+    ] {
+        let body = batch(vec![json!({"symbolID":7,"orderID":id,"dca":patch})]);
+        let action = ModifyDcas(serde_json::from_value(body).unwrap());
+        assert_invalid(prepare(action), detail);
     }
 }

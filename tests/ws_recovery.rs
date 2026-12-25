@@ -1,16 +1,18 @@
 #![cfg(feature = "ws")]
 
-use futures::{SinkExt, StreamExt};
+use futures::{FutureExt, SinkExt, StreamExt};
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use sodex_sdk::{
-    Market, Network, NetworkConfig,
+    ErrorKind, Market, Network, NetworkConfig,
     trading::ws::{Channel, Event, EventStream, Subscription},
 };
 use std::time::Duration;
-use tokio::{net::TcpListener, sync::mpsc};
-use yawc::{Frame, HttpWebSocket, WebSocket};
+use tokio::{net::TcpListener, sync::mpsc, time::Instant};
+use yawc::{Frame, HttpWebSocket, OpCode, WebSocket};
+
+const USER: &str = "0xabcdef0000000000000000000000000000000000";
 
 #[tokio::test]
 async fn subscription_rejections_report_gateway_detail_and_end_the_stream() {
@@ -24,52 +26,25 @@ async fn subscription_rejections_report_gateway_detail_and_end_the_stream() {
             "symbol not found",
         ),
     ] {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let config = NetworkConfig::new(Network::Testnet)
-            .with_websocket(&format!("ws://{}", listener.local_addr().unwrap()))
-            .unwrap();
-        let mock = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let service = service_fn(move |request| async move {
-                let (response, upgraded) = WebSocket::upgrade(request)?;
-                tokio::spawn(async move {
-                    let mut ws = upgraded.await.unwrap();
-                    ws.next().await.unwrap();
-                    ws.send(Frame::text(payload)).await.unwrap();
-                });
-                Ok::<_, yawc::WebSocketError>(response)
-            });
-            hyper::server::conn::http1::Builder::new()
-                .serve_connection(TokioIo::new(socket), service)
-                .with_upgrades()
-                .await
-                .unwrap();
-        });
-        let mut stream = EventStream::subscribe(
-            &config,
-            Market::Perps,
-            Subscription::l2_book("BTC-USD").unwrap(),
-        )
-        .unwrap();
-        let event = tokio::time::timeout(Duration::from_secs(3), stream.next())
-            .await
-            .unwrap();
-        let Some(Event::Error { error }) = event else {
-            panic!("expected a terminal gateway error")
-        };
-        assert_eq!(error.kind, sodex_sdk::ErrorKind::BusinessRejected);
+        let (listener, mut stream) = mock_stream(Subscription::l2_book("BTC-USD").unwrap()).await;
+        let params = json!({"channel":"l2Book","symbol":"BTC-USD"});
+        let mut ws = receive_subscription(&listener, &params).await;
+        ws.send(Frame::text(payload)).await.unwrap();
+        let error = terminal_error(&mut stream).await;
         assert!(error.message.contains(detail));
-        assert!(stream.next().await.is_none());
-        mock.await.unwrap();
     }
 }
 
 async fn mock_stream(request: Subscription) -> (TcpListener, EventStream) {
+    mock_market_stream(Market::Perps, request).await
+}
+
+async fn mock_market_stream(market: Market, request: Subscription) -> (TcpListener, EventStream) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = NetworkConfig::new(Network::Testnet)
         .with_websocket(&format!("ws://{}", listener.local_addr().unwrap()))
         .unwrap();
-    let stream = EventStream::subscribe(&config, Market::Perps, request).unwrap();
+    let stream = EventStream::subscribe(&config, market, request).unwrap();
     (listener, stream)
 }
 
@@ -101,48 +76,122 @@ async fn receive_subscription(listener: &TcpListener, params: &Value) -> HttpWeb
 
 async fn accept_subscription(listener: &TcpListener, params: &Value) -> HttpWebSocket {
     let mut ws = receive_subscription(listener, params).await;
-    ws.send(Frame::text(r#"{"op":"subscribe","success":true}"#))
-        .await
-        .unwrap();
+    let symbol = params.get("symbol").unwrap_or(&params["symbols"][0]);
+    subscribe_ack(
+        &mut ws,
+        json!({"channel":params["channel"],"symbol":symbol}),
+    )
+    .await;
     ws
 }
 
+async fn subscribe_ack(ws: &mut HttpWebSocket, result: Value) {
+    let frame = json!({"op":"subscribe","success":true,"result":result});
+    ws.send(Frame::text(frame.to_string())).await.unwrap();
+}
+
+async fn assert_no_event_after_frames(ws: &mut HttpWebSocket, stream: &mut EventStream) {
+    // yawc answers a protocol ping after the SDK has processed the preceding frames.
+    let marker = b"ack barrier";
+    ws.send(Frame::ping(marker.as_slice())).await.unwrap();
+    let pong = tokio::time::timeout(Duration::from_secs(3), ws.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pong.opcode(), OpCode::Pong);
+    assert_eq!(pong.payload().as_ref(), marker);
+    assert!(stream.next().now_or_never().is_none());
+}
+
 #[tokio::test]
-async fn rate_limits_during_subscribe_and_ping_wait_before_recovering() {
-    let params = json!({"channel":"trade","symbols":["BTC-USD"]});
-    let (listener, mut stream) = mock_stream(Subscription::trades(&["BTC-USD"]).unwrap()).await;
+async fn account_subscription_requires_each_matching_ack_on_every_connection() {
+    let symbols = ["BTC-USD", "ETH-USD"];
+    let request = Subscription::account_trades(USER.parse().unwrap(), Some(7), Some(&symbols));
+    let params = json!({"channel":"accountTrade","user":USER,"accountID":7,"symbols":symbols});
+    let (listener, mut stream) = mock_stream(request.unwrap()).await;
+    let ack = |symbol| json!({"channel":"accountTrade","user":USER,"accountID":7,"symbol":symbol});
     let mut ws = receive_subscription(&listener, &params).await;
-    for ping_phase in [false, true] {
-        if ping_phase {
-            elapse(21).await;
-            let ping = tokio::time::timeout(Duration::from_secs(3), ws.next())
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                serde_json::from_slice::<Value>(ping.payload()).unwrap(),
-                json!({"op":"ping"})
-            );
-        }
-        ws.send(Frame::text(
-            r#"{"op":"error","code":"429","error":"rate limit exceeded, retry after 5s"}"#,
-        ))
+    for symbol in ["SOL-USD", symbols[0], symbols[0]] {
+        subscribe_ack(&mut ws, ack(symbol)).await;
+    }
+    assert_no_event_after_frames(&mut ws, &mut stream).await;
+    elapse(21).await;
+    assert_disconnected(&mut stream, "acknowledgement timed out").await;
+
+    let mut ws = receive_subscription(&listener, &params).await;
+    subscribe_ack(&mut ws, ack(symbols[1])).await;
+    assert_no_event_after_frames(&mut ws, &mut stream).await;
+    subscribe_ack(&mut ws, ack(symbols[0])).await;
+    assert!(matches!(next_event(&mut stream).await, Event::Recovered));
+    stream.close().await;
+}
+
+async fn reject_handshake(listener: &TcpListener, status: u16) -> Instant {
+    let accepted = tokio::time::timeout(Duration::from_secs(6), listener.accept()).await;
+    let (io, _) = accepted.unwrap().unwrap();
+    let arrival = Instant::now();
+    let service = service_fn(move |_| async move {
+        hyper::Response::builder()
+            .status(status)
+            .body(http_body_util::Empty::<hyper::body::Bytes>::new())
+    });
+    hyper::server::conn::http1::Builder::new()
+        .keep_alive(false)
+        .serve_connection(TokioIo::new(io), service)
         .await
         .unwrap();
-        assert!(
-            matches!(next_event(&mut stream).await, Event::Disconnected {reason} if reason.contains("429"))
-        );
-        elapse(4).await;
-        assert!(
-            tokio::time::timeout(Duration::from_millis(50), listener.accept())
-                .await
-                .is_err()
-        );
-        elapse(2).await;
-        ws = accept_subscription(&listener, &params).await;
-        assert!(matches!(next_event(&mut stream).await, Event::Recovered));
+    arrival
+}
+
+#[tokio::test]
+async fn terminal_handshake_status_ends_the_stream() {
+    for status in [400, 403, 404] {
+        let (listener, mut stream) = mock_stream(Subscription::trades(&["BTC-USD"]).unwrap()).await;
+        reject_handshake(&listener, status).await;
+        assert_eq!(terminal_error(&mut stream).await.http_status, Some(status));
     }
+}
+async fn terminal_error(stream: &mut EventStream) -> sodex_sdk::Error {
+    let Event::Error { error } = next_event(stream).await else {
+        panic!("expected terminal error")
+    };
+    assert_eq!(error.kind, ErrorKind::BusinessRejected);
+    let end = tokio::time::timeout(Duration::from_secs(3), stream.next()).await;
+    assert!(end.unwrap().is_none());
+    error
+}
+
+#[tokio::test]
+async fn transient_handshake_and_subscribe_failures_recover() {
+    let params = json!({"channel":"trade","symbols":["BTC-USD"]});
+    let (listener, mut stream) = mock_stream(Subscription::trades(&["BTC-USD"]).unwrap()).await;
+    // Real time keeps the loopback handshake from advancing the quota timer.
+    let start = reject_handshake(&listener, 429).await;
+    assert_disconnected(&mut stream, "429").await;
+    let retry = reject_handshake(&listener, 503).await;
+    assert!(retry - start >= Duration::from_secs(5));
+    assert_disconnected(&mut stream, "503").await;
+    // After HTTP 429, next_backoff raises the delay to 10s before capping non-429 retries at 15s.
+    elapse(11).await;
+
+    let state = r#"{"op":"subscribe","success":false,"error":"State Unavailable"}"#;
+    let limit = r#"{"op":"error","code":"429","error":"rate limit exceeded, retry after 5s"}"#;
+    for (frame, detail) in [(state, "State Unavailable"), (limit, "429")] {
+        let mut ws = receive_subscription(&listener, &params).await;
+        ws.send(Frame::text(frame)).await.unwrap();
+        assert_disconnected(&mut stream, detail).await;
+        elapse(16).await;
+    }
+    let _ws = accept_subscription(&listener, &params).await;
+    assert!(matches!(next_event(&mut stream).await, Event::Recovered));
     stream.close().await;
+}
+
+async fn assert_disconnected(stream: &mut EventStream, detail: &str) {
+    let Event::Disconnected { reason } = next_event(stream).await else {
+        panic!("expected a disconnect")
+    };
+    assert!(reason.contains(detail), "{reason}");
 }
 
 async fn next_event(stream: &mut EventStream) -> Event {
@@ -313,45 +362,22 @@ async fn only_application_pong_clears_the_heartbeat_deadline() {
 
 #[tokio::test]
 async fn typed_account_trade_uses_the_subscription_market() {
-    use sodex_sdk::trading::{
-        ws::{Channel, TypedEvent},
-        ws_types::StreamData,
-    };
+    use sodex_sdk::trading::{ws::TypedEvent, ws_types::StreamData};
 
+    let user = USER.parse().unwrap();
+    let frames = [
+        r#"{"channel":"accountTrade","data":{}}"#,
+        r#"{"channel":"accountTrade","data":[{"E":1,"T":1,"t":3,"s":"BTC-USD","i":7,"c":"client","S":"BUY","p":"30","q":"2","f":"0","m":false,"d":"LONG"}]}"#,
+    ];
     for market in [Market::Perps, Market::Spot] {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let config = NetworkConfig::new(Network::Testnet)
-            .with_websocket(&format!("ws://{}", listener.local_addr().unwrap()))
-            .unwrap();
-        let mock = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let service = service_fn(|request| async move {
-                let (response, upgraded) = WebSocket::upgrade(request)?;
-                tokio::spawn(async move {
-                    let mut ws = upgraded.await.unwrap();
-                    ws.next().await.unwrap();
-                    for frame in [
-                        r#"{"op":"subscribe","success":true}"#,
-                        r#"{"channel":"accountTrade","data":{}}"#,
-                        r#"{"channel":"accountTrade","data":[{"E":1,"T":1,"t":3,"s":"BTC-USD","i":7,"c":"client","S":"BUY","p":"30","q":"2","f":"0","m":false,"d":"LONG"}]}"#,
-                    ] {
-                        ws.send(Frame::text(frame)).await.unwrap();
-                    }
-                });
-                Ok::<_, yawc::WebSocketError>(response)
-            });
-            hyper::server::conn::http1::Builder::new()
-                .serve_connection(TokioIo::new(socket), service)
-                .with_upgrades()
-                .await
-                .unwrap();
-        });
-        let mut stream = EventStream::subscribe(
-            &config,
-            market,
-            Subscription::new(Channel::AccountTrade, Default::default()).unwrap(),
-        )
-        .unwrap();
+        let request = Subscription::account_trades(user, None, None).unwrap();
+        let (listener, mut stream) = mock_market_stream(market, request).await;
+        let params = json!({"channel":"accountTrade","user":USER});
+        let mut ws = receive_subscription(&listener, &params).await;
+        subscribe_ack(&mut ws, params).await;
+        for frame in frames {
+            ws.send(Frame::text(frame)).await.unwrap();
+        }
         tokio::time::timeout(Duration::from_secs(3), async {
             assert!(matches!(
                 stream.next_typed().await.unwrap(),
@@ -373,7 +399,6 @@ async fn typed_account_trade_uses_the_subscription_market() {
         .await
         .unwrap();
         stream.close().await;
-        mock.await.unwrap();
     }
 }
 

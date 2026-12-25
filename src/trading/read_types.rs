@@ -5,8 +5,8 @@ pub use super::models::rest::account::{
     SpotAccountBalances, SpotBalance,
 };
 pub use super::models::rest::market::{
-    BookTicker, Candle, MarkPriceTicker, MiniTicker, PerpsCoin, PerpsTicker, SpotCoin, SpotTicker,
-    Trade,
+    BookTicker, Candle, MarkPriceTicker, MiniTicker, NextTradingDay, PerpsCoin, PerpsTicker,
+    SpotCoin, SpotTicker, Trade, TradingDay, TradingHours, TradingSession,
 };
 pub use super::models::rest::orders::{
     AccountDcaOrder, AccountDcaOrders, AccountTrade, AccountTwapOrder, AccountTwapOrders, Builder,

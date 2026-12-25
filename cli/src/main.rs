@@ -48,6 +48,11 @@ enum Command {
         #[command(subcommand)]
         service: Option<check::Check>,
     },
+    /// Read gateway time, status, and trading calendars.
+    Gateway {
+        #[command(subcommand)]
+        command: market::Gateway,
+    },
     /// Spot markets, accounts, and subscriptions.
     Spot {
         #[command(subcommand)]
@@ -67,13 +72,17 @@ enum Command {
         account_id: Option<u64>,
         #[arg(long)]
         limit: Option<u32>,
+        #[arg(long, value_enum)]
+        market: Option<orders::MarketArg>,
+        #[arg(long)]
+        symbol: Option<String>,
     },
     /// Manage local encrypted signing wallets.
     Wallet {
         #[command(subcommand)]
         command: wallet::Wallet,
     },
-    /// Query or revoke Trading API keys.
+    /// Query, register, or revoke Trading API keys.
     ApiKey {
         #[command(subcommand)]
         command: orders::ApiKey,
@@ -139,6 +148,7 @@ async fn run(cli: Cli) -> sodex_sdk::Result<Option<Value>> {
     let config = cli.config()?;
     match cli.command {
         Command::Check { service } => check::check(config, service).await.map(Some),
+        Command::Gateway { command } => market::gateway(config, command).await.map(Some),
         Command::Spot { command } => market::trading(config, Market::Spot, command).await,
         Command::Perps { command } => market::trading(config, Market::Perps, command).await,
         Command::Public {
@@ -146,9 +156,19 @@ async fn run(cli: Cli) -> sodex_sdk::Result<Option<Value>> {
             kind,
             account_id,
             limit,
-        } => account::public(config, address, kind, account_id, limit)
-            .await
-            .map(Some),
+            market,
+            symbol,
+        } => account::public(
+            config,
+            address,
+            kind,
+            account_id,
+            limit,
+            market,
+            symbol.as_deref(),
+        )
+        .await
+        .map(Some),
         Command::Wallet { .. } => unreachable!("local wallet handled before network configuration"),
         Command::ApiKey { command } => {
             orders::api_key(sodex_sdk::trading::TradingClient::new(config)?, command)
@@ -206,10 +226,10 @@ async fn main() -> ExitCode {
     };
     let (format, table_view) = match &cli.command {
         Command::Spot {
-            command: market::Trading::Markets,
+            command: market::Trading::Markets { .. },
         }
         | Command::Perps {
-            command: market::Trading::Markets,
+            command: market::Trading::Markets { .. },
         } => (cli.format, TableView::Markets),
         Command::Spot {
             command: market::Trading::Book { .. },

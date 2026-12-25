@@ -345,6 +345,7 @@ impl RewardsClient {
                 let message = response["msg"]
                     .as_str()
                     .or(response["error"].as_str())
+                    .or(response["message"].as_str())
                     .unwrap_or("request rejected");
                 let error = Error::new(
                     ErrorKind::BusinessRejected,

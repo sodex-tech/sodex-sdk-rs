@@ -1,0 +1,131 @@
+{
+  "fundDetailResp": {
+    "code": 0,
+    "msg": "success",
+    "data": {
+      "fundId": "antb",
+      "name": "ANT Believers Index",
+      "fundType": "ssi-v2",
+      "tradingChannel": "ssi-v2-rfq",
+      "supportsRecurringBuy": false,
+      "fundStatus": "live",
+      "nav": "9.68",
+      "asOf": "2026-11-30T03:00:00Z",
+      "share": {
+        "coin": "ANTB.ssi",
+        "address": "0x1b0c2d25f432280882ffbd7da4f5b0597ecc3139",
+        "decimals": 18
+      },
+      "contracts": {
+        "ssiFactory": "0x7f297e9b218f619441599427c30aae6328d7e5ba",
+        "ssiIssuer": "0xea1a393f033a505b9e4f61370332e4056d1c95ab",
+        "ssiRfq": "0x6246c3d538a874d1b242704ddf0d3f8e763ed2fc",
+        "ssiChainId": 286623,
+        "asset": "0xcb7f80dff2727c791fa491722c428e6657f7e2c6"
+      },
+      "chainConfig": {
+        "assetDecimals": 6,
+        "minDeposit": "",
+        "minRedeemShares": "",
+        "mgmtFeeRate": "",
+        "perfFeeRate": "",
+        "exchangeRate": "",
+        "paused": false,
+        "asOfBlock": 0
+      }
+    }
+  },
+  "rfqQuoteOKResp": {
+    "code": 0,
+    "msg": "success",
+    "data": {
+      "requestId": "req-1",
+      "protocol": "ssi-v2-rfq",
+      "quotable": true,
+      "fundId": "antb",
+      "vault": "",
+      "side": "buy",
+      "nonce": 0,
+      "deadline": 0,
+      "expiresInMs": 0,
+      "ssi": {
+        "quoteId": "0xabc",
+        "digest": "0xabc",
+        "order": {
+          "requester": "0x1111111111111111111111111111111111111111",
+          "maker": "0x693f1ff9ea4ff556838da035ab499ef9da68cdfc",
+          "taker": "0xea1a393f033a505b9e4f61370332e4056d1c95ab",
+          "beneficiary": "0x1b0c2d25f432280882ffbd7da4f5b0597ecc3139",
+          "expiry": "1796007791",
+          "nonce": "3436",
+          "makerRate": "1028681902450518787",
+          "takerRate": "1000000000000000000",
+          "makerTokens": [
+            "0x3b70034f4de8ccefd91732d4c41c01482cc24c34"
+          ],
+          "makerAmounts": [
+            "2951071238859706"
+          ],
+          "takerTokens": [
+            "0xcb7f80dff2727c791fa491722c428e6657f7e2c6"
+          ],
+          "takerAmounts": [
+            "10000000000000000000"
+          ]
+        },
+        "signature": "0xsig",
+        "pricing": {
+          "rawNotionalWad": "9999999999999992152",
+          "spreadBps": 0
+        },
+        "minimumReceiveAmount": "1024526728849410569",
+        "expectedReceiveAmount": "1029675104371266904"
+      }
+    }
+  },
+  "rfqQuoteRej": {
+    "code": 0,
+    "msg": "orderbook depth insufficient",
+    "data": {
+      "requestId": "req-2",
+      "protocol": "ssi-v2-rfq",
+      "quotable": false,
+      "reason": {
+        "code": "quote_rejected",
+        "detail": "",
+        "message": "orderbook depth insufficient",
+        "makerCode": "INSUFFICIENT_LIQUIDITY",
+        "suggestedField": "order.takerAmounts[0]",
+        "suggestedAmount": "16763224914712807380888"
+      },
+      "fundId": "antb",
+      "vault": "",
+      "side": "buy",
+      "nonce": 0,
+      "deadline": 0,
+      "expiresInMs": 0
+    }
+  },
+  "fundDetailsRsp": {
+    "code": 0,
+    "msg": "success",
+    "data": {
+      "address": "0x1111111111111111111111111111111111111111",
+      "totals": [],
+      "entries": [
+        {
+          "fundId": "antb",
+          "kind": "deposit",
+          "status": "completed",
+          "transactionType": "deposit",
+          "channel": "ssi-v2-rfq",
+          "cost": "5",
+          "shares": "0.52",
+          "at": "2026-11-27T04:05:14Z",
+          "txHash": "0xinit",
+          "ssiResolutionTxHash": "0xsettle"
+        }
+      ]
+    }
+  }
+}

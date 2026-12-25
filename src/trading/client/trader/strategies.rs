@@ -1,13 +1,17 @@
 use super::{
-    DcaParams, InstrumentRef, MarketTrader, Order, OrderBuilder, OrderReceipt, OrderRef, Perpetual,
-    Side, StopChanges, StopOrder, TwapParams,
+    DcaChanges, DcaParams, InstrumentRef, MarketTrader, Order, OrderBuilder, OrderReceipt,
+    OrderRef, Perpetual, Side, StopChanges, StopOrder, TwapParams,
 };
 
 use crate::{
     Decimal, Error, ErrorKind, Result,
     trading::{
         Submission,
-        advanced::{AdvancedAction, Collateral, Leverage, Margin, StrategyCancel},
+        actions::orders::batch::check_batch_size,
+        advanced::{
+            AdvancedAction, Collateral, Credit, DcaModification, Leverage, Margin, ModifyOrders,
+            StopModification, StrategyCancel,
+        },
         signing::Signer,
     },
 };
@@ -57,6 +61,32 @@ impl<S: Signer, M> MarketTrader<'_, S, M> {
             self.submit(&params.prepare(self.account_id, &instrument)?)
                 .await?,
         )
+    }
+
+    /// Patch DCA orders. [`OrderReceipt::items`] has one outcome per input, in input order.
+    pub async fn modify_dca_orders<'a, T: Into<InstrumentRef<'a>>>(
+        &self,
+        requests: impl IntoIterator<Item = (T, u64, DcaChanges)>,
+    ) -> Result<OrderReceipt> {
+        let mut orders = Vec::new();
+        let mut targets = Vec::new();
+        for (symbol, order_id, dca) in requests {
+            check_batch_size(orders.len() + 1)?;
+            let instrument = self.resolve(symbol).await?;
+            dca.validate_instrument(&instrument)?;
+            targets.push(OrderRef::Id(order_id));
+            orders.push(DcaModification {
+                symbol_id: instrument.symbol().id,
+                order_id,
+                dca,
+            });
+        }
+        let prepared = AdvancedAction::ModifyDcas(ModifyOrders {
+            account_id: self.account_id,
+            orders,
+        })
+        .prepare(self.client.config().network(), self.market)?;
+        self.submit_orders(&prepared, targets).await
     }
 
     pub async fn cancel_twap<'a>(
@@ -139,20 +169,44 @@ impl<S: Signer> MarketTrader<'_, S, Perpetual> {
         self.submit_orders(&action, vec![target]).await
     }
 
+    /// Patch stop orders. [`OrderReceipt::items`] has one outcome per input, in input order.
+    /// `OrderRef::Id(7)` and `OrderRef::ClientId("7")` both have the string reference `"7"`.
+    pub async fn modify_stop_orders<'a, T: Into<InstrumentRef<'a>>>(
+        &self,
+        requests: impl IntoIterator<Item = (T, OrderRef, StopChanges)>,
+    ) -> Result<OrderReceipt> {
+        let mut orders = Vec::new();
+        let mut targets = Vec::new();
+        for (symbol, target, stop) in requests {
+            check_batch_size(orders.len() + 1)?;
+            let instrument = self.resolve(symbol).await?;
+            stop.validate_instrument(&instrument)?;
+            targets.push(target.clone());
+            orders.push(StopModification {
+                symbol_id: instrument.symbol().id,
+                target,
+                stop,
+            });
+        }
+        let prepared = AdvancedAction::ModifyStops(ModifyOrders {
+            account_id: self.account_id,
+            orders,
+        })
+        .prepare(self.client.config().network(), self.market)?;
+        self.submit_orders(&prepared, targets).await
+    }
+
+    /// Set the leverage multiplier and margin mode (1 for isolated, 2 for cross).
     pub async fn update_leverage<'a>(
         &self,
         symbol: impl Into<InstrumentRef<'a>>,
         leverage: u32,
         margin_mode: u8,
     ) -> Result<Submission> {
-        let symbol_id = self.resolve(symbol).await?.symbol().id;
-        self.execute(AdvancedAction::Leverage(Leverage {
-            account_id: self.account_id,
-            symbol_id,
-            leverage,
-            margin_mode,
-        }))
-        .await
+        let instrument = self.resolve(symbol).await?;
+        let action =
+            Leverage::prepare_for_instrument(self.account_id, &instrument, leverage, margin_mode)?;
+        self.submit(&action).await
     }
 
     pub async fn update_margin<'a>(
@@ -173,6 +227,15 @@ impl<S: Signer> MarketTrader<'_, S, Perpetual> {
         self.execute(AdvancedAction::Collateral(Collateral {
             account_id: self.account_id,
             coin_id,
+            amount,
+        }))
+        .await
+    }
+
+    /// Mint Perps USDC credit with a positive amount or burn it with a negative amount.
+    pub async fn update_credit(&self, amount: Decimal) -> Result<Submission> {
+        self.execute(AdvancedAction::Credit(Credit {
+            account_id: self.account_id,
             amount,
         }))
         .await

@@ -4,7 +4,7 @@ Use the version in the consumer's Cargo manifest. The SDK defaults to Trading HT
 
 In SDK 0.1.0, `Network::default()` and `NetworkConfig::default()` select mainnet. Use `NetworkConfig::new(Network::Testnet)` for testnet. The CLI also defaults to mainnet, so pass `--network` explicitly when matching an SDK request.
 
-The repository's `examples/trading/book.rs` starts with `TradingClient::testnet()?`, selects a trading market from `perps_symbols()` and reads five levels with `order_book`. The SDK constructs the HTTP client. `examples/streams/subscribe.rs` demonstrates a bounded Tokio subscription and awaits `close()` to end the worker.
+The repository's `examples/trading/book.rs` starts with `TradingClient::testnet()?`, selects a trading market from `perps_symbols(None)` and reads five levels with `order_book`. The SDK constructs the HTTP client. `examples/streams/subscribe.rs` demonstrates a bounded Tokio subscription and awaits `close()` to end the worker.
 
 Trading write clients build an immutable prepared action from a request and market metadata. Inspect `preview()` before signing when the task calls for a preview. For submission, pass the application's Alloy signer to `TradingClient::submit` and retain the client order ID. The SDK shares a nonce counter for each signing address within the process. Use separate credentials or external coordination across processes.
 

@@ -21,5 +21,5 @@ pub use recurring::{
 pub use subscription::{
     BridgeAvailability, FundDetailBridge, FundDetailEntry, FundDetailTotals, FundDetailTransfer,
     FundDetails, FundSubscription, InFlight, InFlightBridge, InFlightBucket, InFlightFund,
-    RfqQuote, RfqQuoteRequest, RfqRejection,
+    RfqQuote, RfqQuoteRequest, RfqRejection, SsiRfqOrder, SsiRfqPricing, SsiRfqQuote,
 };

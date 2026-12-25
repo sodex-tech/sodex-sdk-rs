@@ -7,6 +7,7 @@ use crate::{Error, ErrorKind, Result};
 use serde::Serialize;
 use serde_json::Value;
 
+/// Gateway acknowledgement, including individual outcomes for batch requests.
 #[derive(Debug, Serialize)]
 pub struct Submission {
     pub status: &'static str,
@@ -16,6 +17,7 @@ pub struct Submission {
     pub items: Vec<BatchItem>,
 }
 
+/// Outcome for one request within a batch that can partially succeed.
 #[derive(Debug, Serialize)]
 pub struct BatchItem {
     pub reference: String,
@@ -40,6 +42,11 @@ pub(super) fn decode_submission(
         .unwrap_or(Value::Null);
     let mut items = Vec::new();
     match action.kind() {
+        ActionKind::NewOrder | ActionKind::CancelOrder
+            if action.market() == crate::Market::Spot =>
+        {
+            check_direct_spot_order(&data, action)?;
+        }
         ActionKind::NewOrder
         | ActionKind::BatchNewOrder
         | ActionKind::CancelOrder
@@ -81,6 +88,9 @@ pub(super) fn decode_submission(
                 check_order_item(item, reference, action, 0)?;
             }
         }
+        ActionKind::ModifyStops(targets) | ActionKind::ModifyDcas(targets) => {
+            items = modification_items(&data, targets, reference)?;
+        }
         ActionKind::NewDcaOrder => {
             check_code(&data, reference)?;
             strategy_id(&data, reference, None)?;
@@ -96,6 +106,7 @@ pub(super) fn decode_submission(
                 .as_u64()
                 .or_else(|| data["id"].as_str().and_then(|id| id.parse().ok()))
                 .ok_or_else(|| unknown("gateway did not return a transfer ID"))?;
+            // Nova returns the default req_i_d = 0 on a successful transfer.
             if returned_id != 0 && returned_id.to_string() != reference {
                 return Err(unknown("gateway returned a different transfer ID"));
             }
@@ -113,7 +124,8 @@ pub(super) fn decode_submission(
         | ActionKind::ScheduleCancel
         | ActionKind::UpdateLeverage
         | ActionKind::UpdateCollateral
-        | ActionKind::UpdateMargin => {}
+        | ActionKind::UpdateMargin
+        | ActionKind::UpdateCredit => {}
     }
     let status = if items.is_empty() || items.iter().all(|item| item.status == "accepted") {
         "submitted"
@@ -134,6 +146,70 @@ pub(super) fn decode_submission(
         data,
         items,
     })
+}
+
+fn check_direct_spot_order(data: &Value, action: &PreparedAction) -> Result<()> {
+    let reference = action.reference();
+    let expected = action.spot_cancel_id().unwrap_or(reference);
+    if data["clOrdID"].as_str() != Some(expected) {
+        return Err(Error::new(
+            ErrorKind::SubmissionUnknown,
+            "gateway did not echo the client request ID",
+        )
+        .with_reference(reference));
+    }
+    if data.get("code").is_some() {
+        check_code(data, reference)?;
+    }
+    check_positive_order_id(data, reference)?;
+    check_order_target(data, reference, action, 0)
+}
+
+fn modification_items(
+    data: &Value,
+    targets: &[OrderReference],
+    reference: &str,
+) -> Result<Vec<BatchItem>> {
+    let unknown =
+        |message| Error::new(ErrorKind::SubmissionUnknown, message).with_reference(reference);
+    let entries = data
+        .as_array()
+        .ok_or_else(|| unknown("batch result is not an array"))?;
+    // The gateway preserves input order and can omit IDs on failed rows.
+    if entries.len() != targets.len() {
+        return Err(unknown(
+            "modification batch result does not contain one row per request",
+        ));
+    }
+    Ok(targets
+        .iter()
+        .zip(entries)
+        .map(|(target, entry)| {
+            let reference = target.to_string();
+            let result = if conflicts_with_target(entry, target) {
+                Err(Error::new(
+                    ErrorKind::SubmissionUnknown,
+                    "gateway returned a different modification target",
+                )
+                .with_reference(&reference))
+            } else {
+                check_code(entry, &reference)
+                    .and_then(|()| check_positive_order_id(entry, &reference))
+            };
+            batch_item(reference, Some(entry), result)
+        })
+        .collect())
+}
+
+fn check_positive_order_id(data: &Value, reference: &str) -> Result<()> {
+    if data["orderID"].as_u64().is_some_and(|id| id > 0) {
+        return Ok(());
+    }
+    Err(Error::new(
+        ErrorKind::SubmissionUnknown,
+        "gateway did not return a positive order ID",
+    )
+    .with_reference(reference))
 }
 
 fn strategy_id(data: &Value, reference: &str, expected: Option<u64>) -> Result<()> {
@@ -186,19 +262,23 @@ fn batch_items(
                 },
                 |entry| check_order_item(entry, reference, action, index),
             );
-            let status = match &result {
-                Ok(()) => "accepted",
-                Err(error) if error.kind == ErrorKind::BusinessRejected => "rejected",
-                Err(_) => "unknown",
-            };
-            BatchItem {
-                reference: reference.clone(),
-                status,
-                data: entry.cloned(),
-                error: result.err(),
-            }
+            batch_item(reference.clone(), entry, result)
         })
         .collect()
+}
+
+fn batch_item(reference: String, entry: Option<&Value>, result: Result<()>) -> BatchItem {
+    let status = match &result {
+        Ok(()) => "accepted",
+        Err(error) if error.kind == ErrorKind::BusinessRejected => "rejected",
+        Err(_) => "unknown",
+    };
+    BatchItem {
+        reference,
+        status,
+        data: entry.cloned(),
+        error: result.err(),
+    }
 }
 
 fn match_perps_cancels<'a>(
@@ -236,6 +316,16 @@ fn check_order_item(
     action: &PreparedAction,
     index: usize,
 ) -> Result<()> {
+    check_order_target(entry, reference, action, index)?;
+    check_code(entry, reference)
+}
+
+fn check_order_target(
+    entry: &Value,
+    reference: &str,
+    action: &PreparedAction,
+    index: usize,
+) -> Result<()> {
     if action
         .perps_cancel_target(index)
         .is_some_and(|target| conflicts_with_target(entry, target))
@@ -262,7 +352,7 @@ fn check_order_item(
             .with_reference(reference));
         }
     }
-    check_code(entry, reference)
+    Ok(())
 }
 
 fn conflicts_with_target(entry: &Value, target: &OrderReference) -> bool {
@@ -323,6 +413,137 @@ mod tests {
     use crate::trading::advanced::{AdvancedAction, StrategyCancel};
     use crate::{Market, Network};
     use serde_json::json;
+
+    #[test]
+    fn extended_actions_use_signed_fields_and_receipts_independently_of_preview() {
+        use crate::trading::{
+            advanced::Credit,
+            signing::{CancelRequest, OrderKind, OrderRequest, Side},
+            transfer::{Transfer, TransferCoin, TransferRoute},
+            types::Symbol,
+        };
+
+        let network = Network::Testnet;
+        let symbol: Symbol =
+            serde_json::from_str(include_str!("../../../tests/fixtures/symbol.json")).unwrap();
+        let order = OrderRequest {
+            account_id: 42,
+            client_order_id: "place".into(),
+            side: Side::Buy,
+            order: OrderKind::MarketQuantity {
+                quantity: "0.001".parse().unwrap(),
+            },
+            reduce_only: false,
+        }
+        .prepare(network, Market::Spot, &symbol)
+        .unwrap()
+        .into_spot_single()
+        .unwrap();
+        let cancel = CancelRequest {
+            account_id: 42,
+            cancel_id: Some("cancel".into()),
+            target: OrderReference::Id(7),
+        }
+        .prepare(network, Market::Spot, &symbol)
+        .unwrap()
+        .into_spot_single()
+        .unwrap();
+        let transfer = |route| {
+            Transfer {
+                id: 321,
+                from_account_id: 42,
+                coin: TransferCoin {
+                    id: 0,
+                    name: "USDC".into(),
+                    precision: 6,
+                },
+                amount: 1.into(),
+                route,
+            }
+            .prepare(network)
+            .unwrap()
+        };
+        let prepare = |market, action: AdvancedAction| action.prepare(network, market).unwrap();
+        let cases = [
+            (
+                prepare(Market::Perps, AdvancedAction::Credit(Credit { account_id: 42, amount: (-1).into() })),
+                "updateCredit:42", Value::Null, "updateCredit:42", &[][..],
+            ),
+            (
+                prepare(Market::Perps, AdvancedAction::ModifyStops(serde_json::from_value(json!({
+                    "accountID":42,"orders":[
+                        {"symbolID":1,"orderID":7,"stop":{"stopPrice":"10"}},
+                        {"symbolID":1,"clOrdID":"7","stop":{"stopPrice":"11"}}
+                    ]
+                })).unwrap())),
+                "7,7", json!([{"code":0,"orderID":7},{"code":0,"orderID":8,"clOrdID":"7"}]),
+                "7,7", &["7", "7"][..],
+            ),
+            (
+                prepare(Market::Spot, AdvancedAction::ModifyDcas(serde_json::from_value(json!({
+                    "accountID":42,"orders":[{"symbolID":1,"orderID":7,"dca":{"expiresAt":123456}}]
+                })).unwrap())),
+                "7", json!([{"code":0,"orderID":7}]), "7", &["7"][..],
+            ),
+            (
+                prepare(Market::Perps, AdvancedAction::StartTwap(serde_json::from_value(json!({
+                    "accountID":42,"symbolID":1,"side":1,"quantity":"2","minutes":5,"randomize":false,
+                    "reduceOnly":false,"trigger":{"p":"9","a":true},"limitPrice":"10"
+                })).unwrap())),
+                "newTwapOrder:42", json!({"orderID":21}), "21", &[][..],
+            ),
+            (
+                prepare(Market::Spot, AdvancedAction::StartDca(serde_json::from_value(json!({
+                    "accountID":42,"symbolID":1,"side":1,"amount":"20","schedule":{"kind":"daily","hour":1},
+                    "randomize":false,"immediate":false,"expiresAt":123456
+                })).unwrap())),
+                "newDcaOrder:42", json!({"code":0,"orderID":21}), "21", &[][..],
+            ),
+            (order, "place", json!({"orderID":7,"clOrdID":"place"}), "place", &[][..]),
+            (cancel, "7", json!({"orderID":7,"clOrdID":"cancel"}), "7", &[][..]),
+            (
+                transfer(TransferRoute::Internal { market: Market::Spot, to_account_id: 43 }),
+                "321", json!({"id":321}), "321", &[][..],
+            ),
+            (
+                transfer(TransferRoute::Subaccount { market: Market::Perps, to_account_id: 43 }),
+                "321", json!({"id":"321"}), "321", &[][..],
+            ),
+        ];
+        for (mut action, reference, data, receipt_reference, item_references) in cases {
+            let body = action.body().to_owned();
+            let digest = action.digest(123);
+            for preview in [
+                Value::Null,
+                json!({"action":"cancelOrder","market":"spot","account_id":99,"reference":"wrong",
+                    "client_order_id":"wrong","cancel_id":"wrong","order_id":99,"id":99,
+                    "parameters":{"accountID":99,"orderID":99,"clOrdID":"wrong","amount":"99",
+                        "orders":[{"symbolID":99,"orderID":99}],"trigger":{"p":"99","a":false},
+                        "limitPrice":"99","expiresAt":99},
+                    "items":[{"reference":"wrong","orderID":99}]}),
+            ] {
+                action.replace_test_preview(preview);
+                assert_eq!(action.body(), body);
+                assert_eq!(action.digest(123), digest);
+                assert_eq!(action.reference(), reference);
+                let receipt = decode_submission(&action, json!({"code":0,"data":data})).unwrap();
+                assert_eq!(receipt.status, "submitted");
+                assert_eq!(receipt.reference, receipt_reference);
+                assert_eq!(receipt.data, data);
+                assert_eq!(receipt.items.len(), item_references.len());
+                for ((item, expected), row) in receipt
+                    .items
+                    .iter()
+                    .zip(item_references)
+                    .zip(data.as_array().into_iter().flatten())
+                {
+                    assert_eq!(item.reference, *expected);
+                    assert_eq!(item.status, "accepted");
+                    assert_eq!(item.data.as_ref(), Some(row));
+                }
+            }
+        }
+    }
 
     #[test]
     fn strategy_cancel_receipts_use_the_prepared_target_independently_of_preview() {

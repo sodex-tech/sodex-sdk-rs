@@ -1,15 +1,17 @@
 use super::{
     batch::{check_batch_size, unique},
     cancel::OrderReference,
-    validation::validate_identifier,
+    validation::{invalid, positive_decimal, validate_identifier, validate_symbol_id},
 };
 
-use crate::trading::actions::orders::validation::{invalid, validate_account};
-use crate::trading::actions::{kind::ActionKind, prepared::PreparedAction};
-use crate::trading::actions::{perps, prepare, validate_wire_decimal};
-use crate::{Decimal, Market, Network, Result};
+use crate::{
+    Decimal, Market, Network, Result,
+    trading::actions::{
+        DcaChanges, kind::ActionKind, opt_decimal, perps, prepare, prepared::PreparedAction,
+    },
+};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -32,19 +34,9 @@ pub struct Replacement {
     #[serde(rename = "origClOrdID")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub orig_cl_ord_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[serde(serialize_with = "crate::trading::actions::optional_decimal")]
-    #[serde(
-        default,
-        deserialize_with = "crate::trading::actions::optional_exact_decimal"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "opt_decimal")]
     pub price: Option<Decimal>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[serde(serialize_with = "crate::trading::actions::optional_decimal")]
-    #[serde(
-        default,
-        deserialize_with = "crate::trading::actions::optional_exact_decimal"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "opt_decimal")]
     pub quantity: Option<Decimal>,
 }
 
@@ -61,27 +53,130 @@ pub struct ModifyStop {
     #[serde(rename = "clOrdID")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cl_ord_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[serde(serialize_with = "crate::trading::actions::optional_decimal")]
-    #[serde(
-        default,
-        deserialize_with = "crate::trading::actions::optional_exact_decimal"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "opt_decimal")]
     pub price: Option<Decimal>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[serde(serialize_with = "crate::trading::actions::optional_decimal")]
-    #[serde(
-        default,
-        deserialize_with = "crate::trading::actions::optional_exact_decimal"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "opt_decimal")]
     pub quantity: Option<Decimal>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[serde(serialize_with = "crate::trading::actions::optional_decimal")]
-    #[serde(
-        default,
-        deserialize_with = "crate::trading::actions::optional_exact_decimal"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "opt_decimal")]
     pub stop_price: Option<Decimal>,
+}
+
+/// Fields to change on a stop order. Omitted fields retain their current values.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StopChanges {
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "opt_decimal")]
+    pub price: Option<Decimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "opt_decimal")]
+    pub quantity: Option<Decimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "opt_decimal")]
+    pub stop_price: Option<Decimal>,
+}
+
+/// Modifications sent for one account. Each order can succeed or fail independently.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModifyOrders<T> {
+    #[serde(rename = "accountID")]
+    pub account_id: u64,
+    pub orders: Vec<T>,
+}
+
+/// A patch for one perpetual stop order, identified by its exchange or client ID.
+#[derive(Debug, Clone, Serialize)]
+pub struct StopModification {
+    #[serde(rename = "symbolID")]
+    pub symbol_id: u64,
+    #[serde(flatten)]
+    pub target: OrderReference,
+    pub stop: StopChanges,
+}
+
+impl<'de> Deserialize<'de> for StopModification {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            #[serde(rename = "symbolID")]
+            symbol_id: u64,
+            #[serde(rename = "orderID")]
+            order_id: Option<u64>,
+            #[serde(rename = "clOrdID")]
+            cl_ord_id: Option<String>,
+            stop: StopChanges,
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        let target = match (wire.order_id, wire.cl_ord_id) {
+            (Some(id), None) => OrderReference::Id(id),
+            (None, Some(id)) => OrderReference::ClientId(id),
+            _ => {
+                return Err(serde::de::Error::custom(
+                    "provide exactly one orderID or clOrdID",
+                ));
+            }
+        };
+        Ok(Self {
+            symbol_id: wire.symbol_id,
+            target,
+            stop: wire.stop,
+        })
+    }
+}
+
+/// A patch for one DCA schedule, identified by its exchange order ID.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DcaModification {
+    #[serde(rename = "symbolID")]
+    pub symbol_id: u64,
+    #[serde(rename = "orderID")]
+    pub order_id: u64,
+    pub dca: DcaChanges,
+}
+
+pub(in crate::trading::actions) fn modify_stops(
+    body: &ModifyOrders<StopModification>,
+    network: Network,
+    market: Market,
+) -> Result<PreparedAction> {
+    perps(market)?;
+    prepare_modifications(body, network, market, ActionKind::ModifyStops, |order| {
+        validate_symbol_id(order.symbol_id)?;
+        order.target.validate()?;
+        changes(&[
+            ("price", order.stop.price),
+            ("quantity", order.stop.quantity),
+            ("stopPrice", order.stop.stop_price),
+        ])?;
+        Ok(order.target.clone())
+    })
+}
+
+pub(in crate::trading::actions) fn modify_dcas(
+    body: &ModifyOrders<DcaModification>,
+    network: Network,
+    market: Market,
+) -> Result<PreparedAction> {
+    prepare_modifications(body, network, market, ActionKind::ModifyDcas, |order| {
+        validate_symbol_id(order.symbol_id)?;
+        let target = OrderReference::Id(order.order_id);
+        target.validate()?;
+        order.dca.validate()?;
+        Ok(target)
+    })
+}
+
+fn prepare_modifications<T: Serialize>(
+    body: &ModifyOrders<T>,
+    network: Network,
+    market: Market,
+    kind: impl FnOnce(Vec<OrderReference>) -> ActionKind,
+    validate: impl FnMut(&T) -> Result<OrderReference>,
+) -> Result<PreparedAction> {
+    check_batch_size(body.orders.len())?;
+    let targets = body.orders.iter().map(validate).collect::<Result<_>>()?;
+    prepare(network, market, kind(targets), body.account_id, body)
 }
 
 pub(in crate::trading::actions) fn replace(
@@ -92,7 +187,7 @@ pub(in crate::trading::actions) fn replace(
     check_batch_size(body.orders.len())?;
     let mut references = Vec::with_capacity(body.orders.len());
     for order in &body.orders {
-        validate_account(order.symbol_id)?;
+        validate_symbol_id(order.symbol_id)?;
         validate_identifier(&order.cl_ord_id)?;
         target(order.orig_order_id, order.orig_cl_ord_id.as_deref())?;
         changes(&[("price", order.price), ("quantity", order.quantity)])?;
@@ -115,7 +210,7 @@ pub(in crate::trading::actions) fn modify_stop(
     market: Market,
 ) -> Result<PreparedAction> {
     perps(market)?;
-    validate_account(body.symbol_id)?;
+    validate_symbol_id(body.symbol_id)?;
     let target = target(body.order_id, body.cl_ord_id.as_deref())?;
     changes(&[
         ("price", body.price),
@@ -152,10 +247,7 @@ fn changes(fields: &[(&str, Option<Decimal>)]) -> Result<()> {
     }
     for &(field, value) in fields {
         if let Some(value) = value {
-            validate_wire_decimal(value, field)?;
-            if value <= Decimal::ZERO {
-                return Err(invalid(format!("{field} must be positive")));
-            }
+            positive_decimal(value, field)?;
         }
     }
     Ok(())

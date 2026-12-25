@@ -141,6 +141,8 @@ pub struct FundDetailEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cancel_tx_hash: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssi_resolution_tx_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cl_ord_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fill_count: Option<i64>,
@@ -231,6 +233,10 @@ pub struct RfqQuoteRequest {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RfqQuote {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
     pub quotable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<RfqRejection>,
@@ -252,6 +258,48 @@ pub struct RfqQuote {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usd_price: Option<String>,
     pub expires_in_ms: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssi: Option<SsiRfqQuote>,
+}
+
+/// Signed payload for an SSI-v2 RFQ quote.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SsiRfqQuote {
+    pub quote_id: String,
+    pub digest: String,
+    pub order: SsiRfqOrder,
+    pub signature: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<SsiRfqPricing>,
+    pub minimum_receive_amount: String,
+    pub expected_receive_amount: String,
+}
+
+/// SSI-v2 order as returned by the gateway, preserving raw numeric strings.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SsiRfqOrder {
+    pub requester: String,
+    pub maker: String,
+    pub taker: String,
+    pub beneficiary: String,
+    pub expiry: String,
+    pub nonce: String,
+    pub maker_rate: String,
+    pub taker_rate: String,
+    // These EIP-712 signed arrays must be present. Defaulting null would change the signed order.
+    pub maker_tokens: Vec<String>,
+    pub maker_amounts: Vec<String>,
+    pub taker_tokens: Vec<String>,
+    pub taker_amounts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SsiRfqPricing {
+    pub raw_notional_wad: String,
+    pub spread_bps: i64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -259,4 +307,12 @@ pub struct RfqQuote {
 pub struct RfqRejection {
     pub code: String,
     pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maker_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested_field: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested_amount: Option<String>,
 }

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use sodex_sdk::{
     Address, B256, NetworkConfig, Result, U256,
     evm::EvmClient,
-    mirror::{History, MirrorClient, WithdrawalCommand, WithdrawalReference},
+    mirror::{History, MirrorClient, WithdrawalCommand, WithdrawalReference, types::DepositRefund},
 };
 use std::path::PathBuf;
 
@@ -53,6 +53,15 @@ pub enum Mirror {
     DepositStatus {
         chain: String,
         tx_hash: String,
+    },
+    /// Preview or sign and submit an AML-rejected deposit refund JSON file.
+    DepositRefund {
+        file: PathBuf,
+        #[arg(long)]
+        dry_run: bool,
+        /// Foundry keystore name or encrypted wallet file path.
+        #[arg(long, required_unless_present = "dry_run")]
+        keystore: Option<PathBuf>,
     },
     WithdrawStatus {
         chain: String,
@@ -126,6 +135,32 @@ pub async fn mirror(config: NetworkConfig, command: Mirror) -> Result<Value> {
                 .await
         }
         Mirror::DepositStatus { chain, tx_hash } => client.deposit_status(&chain, &tx_hash).await,
+        Mirror::DepositRefund {
+            file,
+            dry_run,
+            keystore,
+        } => {
+            let refund: DepositRefund = load(&file)?;
+            let signing_message = refund.signing_message()?;
+            if dry_run {
+                return Ok(json!({
+                    "status":"preview", "network":config.network(),
+                    "refund":refund, "signing_message":signing_message
+                }));
+            }
+            let signer = wallet::load(
+                keystore
+                    .as_deref()
+                    .ok_or_else(|| invalid("keystore is required"))?,
+            )?;
+            let signed = refund.sign(&signer).await?;
+            let receipt = client.submit_deposit_refund(&signed).await?;
+            Ok(json!({
+                "status":"submitted",
+                "reference":format!("{}:{}:{}", refund.chain, refund.tx_hash, refund.event_index),
+                "receipt":receipt
+            }))
+        }
         Mirror::WithdrawStatus {
             chain,
             withdraw_id,

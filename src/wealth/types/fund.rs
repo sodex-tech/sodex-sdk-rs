@@ -9,6 +9,10 @@ pub struct FundSummary {
     pub name: String,
     pub fund_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub trading_channel: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supports_recurring_buy: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub icon_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tagline: Option<String>,
@@ -51,6 +55,14 @@ pub struct FundContracts {
     pub asset: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subscription: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssi_factory: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssi_issuer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssi_rfq: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssi_chain_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -120,6 +132,10 @@ pub struct MarketQuote {
     pub roi1_y: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub roi3_y: Option<String>,
+    #[serde(rename = "dcaReturnRate1Y", skip_serializing_if = "Option::is_none")]
+    pub dca_return_rate_1y: Option<String>,
+    #[serde(rename = "dcaReturnRate3Y", skip_serializing_if = "Option::is_none")]
+    pub dca_return_rate_3y: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub roi_ytd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

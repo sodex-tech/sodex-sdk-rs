@@ -5,7 +5,11 @@ use sodex_sdk::{
     Error,
     trading::types::{OrderBook, Symbol},
 };
-use std::{fmt::Write as _, process::ExitCode};
+use std::{
+    fmt::Write as _,
+    io::{self, Write as _},
+    process::ExitCode,
+};
 
 mod market;
 
@@ -29,35 +33,45 @@ pub(super) fn print_result(
     format: Format,
     view: TableView,
 ) -> ExitCode {
-    match result {
+    let mut stdout = io::stdout().lock();
+    let (written, exit_code) = match result {
         Ok(data) => {
-            if matches!(format, Format::Table) {
-                print!("{}", table_text(&data, view));
+            let written = if matches!(format, Format::Table) {
+                stdout.write_all(table_text(&data, view).as_bytes())
             } else {
-                println!("{}", json!({"ok": true, "data": data}));
-            }
-            if data.get("items").is_some()
+                writeln!(stdout, "{}", json!({"ok": true, "data": data}))
+            };
+            let exit_code = if data.get("items").is_some()
                 && matches!(
                     data["status"].as_str(),
                     Some("partial" | "rejected" | "unknown")
-                )
-            {
+                ) {
                 ExitCode::FAILURE
             } else {
                 ExitCode::SUCCESS
-            }
+            };
+            (written, exit_code)
         }
         Err(error) => {
-            match format {
-                Format::Json => println!("{}", json!({"ok": false, "error": error})),
-                Format::Jsonl => println!("{}", json!({"type":"error","error":error})),
-                Format::Table => {}
-            }
-            if matches!(format, Format::Table) {
-                eprintln!("{}", error_text(&error));
+            let written = match format {
+                Format::Json => writeln!(stdout, "{}", json!({"ok": false, "error": error})),
+                Format::Jsonl => writeln!(stdout, "{}", json!({"type":"error","error":error})),
+                Format::Table => Ok(()),
+            };
+            let mut stderr = io::stderr().lock();
+            let _ = if matches!(format, Format::Table) {
+                writeln!(stderr, "{}", error_text(&error))
             } else {
-                eprintln!("{error}");
-            }
+                writeln!(stderr, "{error}")
+            };
+            (written, ExitCode::FAILURE)
+        }
+    };
+    match written {
+        Ok(()) => exit_code,
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => exit_code,
+        Err(error) => {
+            let _ = writeln!(io::stderr().lock(), "cannot write to stdout: {error}");
             ExitCode::FAILURE
         }
     }

@@ -1,10 +1,11 @@
 //! Account-bound order entry. Instrument catalogs are shared by clones of a client.
 
-pub use crate::trading::actions::orders::entry::{Order, Replace, StopChanges};
-pub use crate::trading::actions::{DcaParams, TwapParams};
+pub use crate::trading::actions::orders::entry::{Order, Replace};
+pub use crate::trading::actions::{DcaChanges, DcaParams, StopChanges, TwapParams, TwapTrigger};
 use crate::trading::actions::{
+    batch_reference,
     kind::ActionKind,
-    orders::{batch::check_batch_size, validation::invalid},
+    orders::{batch::check_batch_size, entry::new_id, validation::invalid},
 };
 pub use crate::trading::instrument::{Instrument, InstrumentRef};
 pub use crate::trading::signing::{
@@ -38,6 +39,9 @@ pub struct Trader<'a, S> {
     signer: &'a S,
     api_key: Option<&'a str>,
 }
+
+/// Marker for methods exclusive to the Spot market.
+pub struct Spot;
 
 /// Marker for methods exclusive to the perpetual futures market.
 pub struct Perpetual;
@@ -87,7 +91,8 @@ impl<'a, S: Signer> Trader<'a, S> {
         }
     }
 
-    pub fn spot(&self) -> MarketTrader<'a, S> {
+    /// Bind the account and signer to Spot, including direct order entry.
+    pub fn spot(&self) -> MarketTrader<'a, S, Spot> {
         self.bind(Market::Spot)
     }
 
@@ -120,30 +125,29 @@ impl<S: Signer, M> MarketTrader<'_, S, M> {
         targets: Vec<OrderRef>,
     ) -> Result<OrderReceipt> {
         // Use the IDs from the signed action, including Spot's separate cancel request IDs.
-        let references = action.batch().map_or_else(
-            || {
-                vec![
-                    action
-                        .spot_cancel_id()
-                        .unwrap_or(action.reference())
-                        .to_owned(),
-                ]
-            },
-            <[String]>::to_vec,
-        );
+        let references = match action.kind() {
+            ActionKind::ModifyStops(targets) | ActionKind::ModifyDcas(targets) => {
+                targets.iter().map(OrderRef::value).collect()
+            }
+            _ => action.batch().map_or_else(
+                || {
+                    vec![
+                        action
+                            .spot_cancel_id()
+                            .unwrap_or(action.reference())
+                            .to_owned(),
+                    ]
+                },
+                <[String]>::to_vec,
+            ),
+        };
         let submission = self.submit(action).await.map_err(|error| {
             if error.kind != crate::ErrorKind::SubmissionUnknown {
                 return error;
             }
             match action.kind() {
                 ActionKind::ReplaceOrder => error.with_reference(references.join(",")),
-                ActionKind::BatchCancelOrder => error.with_reference(
-                    targets
-                        .iter()
-                        .map(OrderRef::value)
-                        .collect::<Vec<_>>()
-                        .join(","),
-                ),
+                ActionKind::BatchCancelOrder => error.with_reference(batch_reference(&targets)),
                 _ => error,
             }
         })?;
@@ -197,9 +201,7 @@ impl<S: Signer, M> MarketTrader<'_, S, M> {
     ) -> Result<PreparedAction> {
         let instrument = self.resolve(symbol).await?;
         let id = match self.market {
-            Market::Spot => {
-                Some(cancel_id.unwrap_or_else(crate::trading::actions::orders::entry::new_id))
-            }
+            Market::Spot => Some(cancel_id.unwrap_or_else(new_id)),
             Market::Perps if cancel_id.is_some() => {
                 return Err(invalid("cancel request IDs apply to Spot"));
             }
@@ -296,13 +298,61 @@ impl<S: Signer, M> MarketTrader<'_, S, M> {
         .await
     }
 
+    /// Schedule cancellation of open orders at a Unix timestamp in milliseconds.
     pub async fn schedule_cancel_at(&self, timestamp_ms: u64) -> Result<Submission> {
         self.schedule(Some(timestamp_ms)).await
     }
 
+    /// Remove the account’s scheduled cancellation for this market.
     pub async fn clear_scheduled_cancel(&self) -> Result<Submission> {
         self.schedule(None).await
     }
+}
+
+impl<S: Signer> MarketTrader<'_, S, Spot> {
+    /// Place one order through the direct Spot endpoint.
+    pub async fn place_spot_order<'a>(
+        &self,
+        symbol: impl Into<InstrumentRef<'a>>,
+        order: Order,
+    ) -> Result<OrderReceipt> {
+        let action = self
+            .prepare_order(symbol, &order)
+            .await?
+            .into_spot_single()?;
+        self.submit_orders(&action, vec![]).await
+    }
+
+    /// Cancel one order through the direct Spot endpoint with a generated request ID.
+    pub async fn cancel_spot_order<'a>(
+        &self,
+        symbol: impl Into<InstrumentRef<'a>>,
+        target: OrderRef,
+    ) -> Result<OrderReceipt> {
+        self.cancel_spot_order_with_id(symbol, target, new_id())
+            .await
+    }
+
+    /// Cancel one order through the direct Spot endpoint with a caller-supplied request ID.
+    pub async fn cancel_spot_order_with_id<'a>(
+        &self,
+        symbol: impl Into<InstrumentRef<'a>>,
+        target: OrderRef,
+        cancel_id: impl Into<String>,
+    ) -> Result<OrderReceipt> {
+        let action = self
+            .prepare_cancel(symbol, &target, Some(cancel_id.into()))
+            .await?
+            .into_spot_single()?;
+        self.submit_orders(&action, vec![target]).await
+    }
+}
+
+/// Independent results of revoking the same key in both markets.
+#[derive(Debug)]
+pub struct DualRevocation {
+    pub spot: Result<Submission>,
+    pub perps: Result<Submission>,
 }
 
 impl<S: Signer> Trader<'_, S> {
@@ -323,6 +373,16 @@ impl<S: Signer> Trader<'_, S> {
         }
         .prepare(self.client.config().network())?;
         self.client.submit(&action, self.signer, self.api_key).await
+    }
+
+    /// Revoke the bound account's key using the account owner's master wallet.
+    /// Spot and Perps execute independently, so either market can succeed on its own.
+    pub async fn revoke_api_key_both(&self, name: &str) -> DualRevocation {
+        let (spot, perps) = tokio::join!(
+            self.revoke_api_key(Market::Spot, name),
+            self.revoke_api_key(Market::Perps, name)
+        );
+        DualRevocation { spot, perps }
     }
 
     pub async fn revoke_api_key(&self, market: Market, name: &str) -> Result<Submission> {

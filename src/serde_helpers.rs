@@ -9,6 +9,17 @@ where
     Ok(Option::<Vec<T>>::deserialize(deserializer)?.unwrap_or_default())
 }
 
+pub(crate) fn vec_skip_null<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(vec_or_null::<_, Option<T>>(deserializer)?
+        .into_iter()
+        .flatten()
+        .collect())
+}
+
 pub(crate) fn decimal_or_empty_as_zero<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Decimal, D::Error> {

@@ -4,8 +4,8 @@ Use the mainnet gateway for product queries. Start with the ID and authorization
 
 | Task | Client and first read | Follow-up |
 | --- | --- | --- |
-| Find a fund or inspect a portfolio | `WealthClient::fund_summaries` or `positions` | Use the fund ID with `fund_detail`; query `in_flight` for outstanding requests and `pnl` for the owner's portfolio. |
-| Inspect a deposit route | `MirrorClient::asset_configs` | Select the external chain and enabled method. Use `chain_deposit_address` for a custody address, then `deposit_transfer_status` with the source hash. |
+| Find a fund, quote, or inspect a portfolio | `WealthClient::fund_summaries`, `rfq_quote_typed` (including SSI-v2 quotes), or `positions` | Use the fund ID with `fund_detail`; query `in_flight` for outstanding requests and `pnl` for the owner's portfolio. |
+| Inspect a deposit route or refund | `MirrorClient::asset_configs` | Select the external chain and enabled method. Use `chain_deposit_address` for a custody address, then `deposit_transfer_status` with the source hash. For an AML-rejected deposit, sign `DepositRefund::from_rejected_order` and submit with `submit_deposit_refund`. |
 | Read rewards | `RewardsClient::points_week` for the public schedule | For a private account query, use `sign_in_with_review` with the owner's signer. Inspect the exact challenge in the callback and return an error if it requests anything beyond the intended login. Pass the returned token to `points_summary`. Treat that token as a credential. |
 | Check a sponsored transaction | `RelayerClient::transaction_status` with the hash | Follow its reported state, then inspect the ValueChain receipt where applicable. |
 

@@ -2,8 +2,7 @@
 use crate::{Error, ErrorKind, Market, NetworkConfig, Result};
 
 use futures::{Sink, SinkExt, StreamExt};
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
@@ -13,68 +12,20 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
 use url::Url;
-use yawc::{Frame, OpCode, WebSocket};
+use yawc::{Frame, OpCode, WebSocket, WebSocketError};
+
+mod ack;
+mod depth;
+mod subscription;
 
 pub mod account;
 pub mod market;
 pub mod message;
 
+use ack::PendingAcks;
+use depth::{DepthFrame, DepthStream};
 pub use message::{Event, TypedEvent};
-
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub enum Channel {
-    Ticker,
-    AllTicker,
-    MiniTicker,
-    AllMiniTicker,
-    BookTicker,
-    AllBookTicker,
-    MarkPrice,
-    AllMarkPrice,
-    CoinPrice,
-    AllCoinPrice,
-    L2Book,
-    L4Book,
-    Candle,
-    Trade,
-    AccountState,
-    AccountUpdate,
-    AccountOrderUpdate,
-    AccountTrade,
-    AccountEvent,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Subscription {
-    pub channel: Channel,
-    #[serde(flatten)]
-    params: Map<String, Value>,
-}
-
-impl Subscription {
-    pub fn new(channel: Channel, params: Map<String, Value>) -> Result<Self> {
-        if params.contains_key("channel") {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                "channel belongs outside the subscription parameters",
-            ));
-        }
-        Ok(Self { channel, params })
-    }
-
-    pub fn trades(symbols: &[&str]) -> Result<Self> {
-        let params = Map::from_iter([("symbols".into(), json!(symbols))]);
-        Self::new(Channel::Trade, params)
-    }
-
-    pub fn l2_book(symbol: &str) -> Result<Self> {
-        let params = Map::from_iter([("symbol".into(), json!(symbol))]);
-        Self::new(Channel::L2Book, params)
-    }
-}
+pub use subscription::{Channel, Subscription};
 
 const BUFFER_CAPACITY: usize = 128;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -129,23 +80,13 @@ impl EventStream {
                 MarkPrice | AllMarkPrice | CoinPrice | AllCoinPrice | AccountEvent
             )
         {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
+            return Err(subscription::invalid(
                 "subscription requires perpetual futures",
             ));
         }
-        if matches!(request.channel, Channel::L2Book | Channel::L4Book)
-            && request
-                .params
-                .get("symbol")
-                .and_then(Value::as_str)
-                .is_none_or(|s| s.trim().is_empty())
-        {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                "depth subscriptions require a symbol",
-            ));
-        }
+        // The public channel can be reassigned after the request has been built.
+        request.validate()?;
+        let command = request.encode_subscribe_command()?;
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| {
             Error::new(
                 ErrorKind::MissingConfiguration,
@@ -164,7 +105,7 @@ impl EventStream {
         let worker = runtime.spawn(async move {
             tokio::select! {
                 () = shutdown.cancelled() => {}
-                () = run(url, request, sender) => {}
+                () = run(url, request, command, sender) => {}
             }
         });
         Ok(Self {
@@ -208,26 +149,33 @@ impl Drop for EventStream {
     }
 }
 
-async fn run(url: Url, request: Subscription, sender: EventSender) {
+async fn run(url: Url, request: Subscription, command: String, sender: EventSender) {
+    let command = Frame::text(command);
     let mut recover_on_ack = false;
     let mut delay = Duration::from_secs(1);
     loop {
-        let result = connection(&url, &request, &sender, &mut recover_on_ack, &mut delay).await;
+        let result = connection(
+            &url,
+            &request,
+            &command,
+            &sender,
+            recover_on_ack,
+            &mut delay,
+        )
+        .await;
         match result {
             Err(error) if error.kind == ErrorKind::BusinessRejected => {
                 let _ = sender.push(Event::Error { error });
                 return;
             }
             Err(error) => {
-                if error.retry_after_seconds.is_some() {
-                    recover_on_ack = true;
-                }
+                recover_on_ack = true;
                 let backoff = next_backoff(&mut delay, error.retry_after_seconds);
-                let sleep = tokio::time::sleep(backoff);
+                let reconnect_at = Instant::now() + backoff;
                 let _ = sender.push(Event::Disconnected {
                     reason: error.message,
                 });
-                sleep.await;
+                sleep_until(reconnect_at).await;
             }
             Ok(()) => return,
         }
@@ -237,28 +185,29 @@ async fn run(url: Url, request: Subscription, sender: EventSender) {
 async fn connection(
     url: &Url,
     request: &Subscription,
+    command: &Frame,
     sender: &EventSender,
-    recover_on_ack: &mut bool,
+    recover_on_ack: bool,
     delay: &mut Duration,
 ) -> Result<()> {
     const IDLE: Duration = Duration::from_secs(20);
     let mut socket = tokio::time::timeout(CONNECT_TIMEOUT, WebSocket::connect(url.clone()))
         .await
         .map_err(|_| socket_error("WebSocket connection timed out"))?
-        .map_err(map_connect_error)?;
+        .map_err(handshake_error)?;
     send_frame(
         &mut socket,
-        Frame::text(json!({"op":"subscribe", "params":request}).to_string()),
+        command.clone(),
         "subscription could not be sent",
     )
     .await?;
 
     let mut depth = DepthStream::from_request(request);
-    let mut acknowledged = false;
+    let mut pending = PendingAcks::new(request);
     let ack_deadline = Instant::now() + IDLE;
     let mut pong_deadline = None;
     loop {
-        let deadline = if acknowledged {
+        let deadline = if pending.is_complete() {
             pong_deadline.unwrap_or_else(|| Instant::now() + IDLE)
         } else {
             ack_deadline
@@ -267,7 +216,7 @@ async fn connection(
             // Enforce the outstanding deadline even when frames are already buffered.
             biased;
             () = sleep_until(deadline) => {
-                if !acknowledged {
+                if !pending.is_complete() {
                     return Err(socket_error("subscription acknowledgement timed out"));
                 }
                 if pong_deadline.is_some() {
@@ -293,24 +242,28 @@ async fn connection(
         let mut message: Value = serde_json::from_slice(frame.payload())
             .map_err(|_| Error::new(ErrorKind::DecodeFailed, "invalid WebSocket JSON"))?;
         if let Some(op) = message.get("op").and_then(Value::as_str) {
-            match control(op, &message)? {
-                Control::Pong => pong_deadline = None,
-                Control::Acknowledged if !acknowledged => {
-                    let event = if *recover_on_ack {
-                        Event::Recovered
-                    } else {
-                        Event::Connected
-                    };
-                    acknowledged = true;
-                    *recover_on_ack = true;
-                    *delay = Duration::from_secs(1);
-                    sender.push(event)?;
+            match op {
+                "pong" => pong_deadline = None,
+                "subscribe" => {
+                    if message["success"].as_bool() != Some(true) {
+                        return Err(subscribe_rejection(&message));
+                    }
+                    if pending.acknowledge(&message) {
+                        let event = if recover_on_ack {
+                            Event::Recovered
+                        } else {
+                            Event::Connected
+                        };
+                        *delay = Duration::from_secs(1);
+                        sender.push(event)?;
+                    }
                 }
+                "error" => return Err(gateway_error(&message)),
                 _ => {}
             }
             continue;
         }
-        if !acknowledged {
+        if !pending.is_complete() {
             return Err(Error::new(
                 ErrorKind::DecodeFailed,
                 "received stream data before subscription acknowledgement",
@@ -347,26 +300,15 @@ async fn connection(
     }
 }
 
-/// Maps `yawc` handshake failures while preserving HTTP status codes.
-/// Note: `yawc 0.5.0` exposes `WebSocketError::InvalidStatusCode(u16)` without HTTP
-/// response headers, so HTTP 429 enforces a 5s floor with exponential backoff.
-fn map_connect_error(error: yawc::WebSocketError) -> Error {
-    match error {
-        yawc::WebSocketError::InvalidStatusCode(429) => {
-            let mut err = Error::new(
-                ErrorKind::ConnectionFailed,
-                "WebSocket upgrade rejected with HTTP 429 (rate limited)",
-            )
-            .with_http_status(429);
-            err.retry_after_seconds = Some(RATE_LIMIT_RETRY_AFTER_SECONDS);
-            err
-        }
-        yawc::WebSocketError::InvalidStatusCode(status) => Error::new(
-            ErrorKind::ConnectionFailed,
-            format!("WebSocket upgrade rejected with HTTP {status}"),
-        )
-        .with_http_status(status),
-        _ => socket_error("WebSocket connection failed"),
+fn subscribe_rejection(message: &Value) -> Error {
+    let detail = message["error"]
+        .as_str()
+        .unwrap_or("gateway rejected subscription");
+    // A failed market state read can succeed on retry with the same request.
+    if detail.to_ascii_lowercase().contains("state unavailable") {
+        socket_error(detail)
+    } else {
+        Error::new(ErrorKind::BusinessRejected, detail)
     }
 }
 
@@ -380,126 +322,41 @@ where
         .map_err(|_| socket_error(context))
 }
 
-enum Control {
-    Acknowledged,
-    Pong,
-    Other,
-}
-
-fn control(op: &str, message: &Value) -> Result<Control> {
-    match op {
-        "pong" => Ok(Control::Pong),
-        "subscribe" if message["success"].as_bool() == Some(true) => Ok(Control::Acknowledged),
-        "subscribe" => Err(Error::new(
-            ErrorKind::BusinessRejected,
-            message["error"]
-                .as_str()
-                .unwrap_or("gateway rejected subscription"),
-        )),
-        "error" => {
-            let detail = message["error"]
-                .as_str()
-                .unwrap_or("WebSocket request failed");
-            let code = message["code"].as_str().unwrap_or("unknown");
-            let kind = if matches!(code, "-32603" | "429") {
-                ErrorKind::ConnectionFailed
-            } else {
-                ErrorKind::BusinessRejected
-            };
-            let mut error = Error::new(kind, format!("WebSocket error {code}: {detail}"));
-            if code == "429" {
-                error.http_status = Some(429);
-                error.retry_after_seconds = Some(RATE_LIMIT_RETRY_AFTER_SECONDS);
-            }
-            Err(error)
-        }
-        _ => Ok(Control::Other),
+fn gateway_error(message: &Value) -> Error {
+    let detail = message["error"]
+        .as_str()
+        .unwrap_or("WebSocket request failed");
+    let code = message["code"].as_str().unwrap_or("unknown");
+    let kind = if matches!(code, "-32603" | "429") {
+        ErrorKind::ConnectionFailed
+    } else {
+        ErrorKind::BusinessRejected
+    };
+    let mut error = Error::new(kind, format!("WebSocket error {code}: {detail}"));
+    if code == "429" {
+        error.http_status = Some(429);
+        error.retry_after_seconds = Some(RATE_LIMIT_RETRY_AFTER_SECONDS);
     }
+    error
 }
 
-struct DepthStream<'a> {
-    channel: &'static str,
-    symbol: &'a str,
-    last_update: Option<u64>,
-}
-
-enum DepthFrame {
-    Deliver,
-    Stale,
-    Gap {
-        expected: Option<u64>,
-        received: Option<u64>,
-    },
-}
-
-impl<'a> DepthStream<'a> {
-    fn from_request(request: &'a Subscription) -> Option<Self> {
-        let channel = match request.channel {
-            Channel::L2Book => "l2Book",
-            Channel::L4Book => "l4Book",
-            _ => return None,
-        };
-        Some(Self {
-            channel,
-            symbol: request.params["symbol"]
-                .as_str()
-                .expect("validated depth subscription"),
-            last_update: None,
-        })
+// Note: yawc 0.5.0 exposes WebSocketError::InvalidStatusCode(u16) without HTTP response headers,
+// so HTTP 429 enforces a 5s floor with exponential backoff.
+fn handshake_error(error: WebSocketError) -> Error {
+    let WebSocketError::InvalidStatusCode(status) = error else {
+        return socket_error("WebSocket connection failed");
+    };
+    let kind = match status {
+        // Retrying cannot fix a bad upgrade request, denied access, or a missing endpoint.
+        400 | 403 | 404 => ErrorKind::BusinessRejected,
+        _ => ErrorKind::ConnectionFailed,
+    };
+    let mut error = Error::new(kind, format!("WebSocket handshake returned HTTP {status}"))
+        .with_http_status(status);
+    if status == 429 {
+        error.retry_after_seconds = Some(RATE_LIMIT_RETRY_AFTER_SECONDS);
     }
-
-    fn validate(&mut self, channel: Option<&str>, kind: &str, data: &Value) -> Result<DepthFrame> {
-        if channel != Some(self.channel)
-            || !data["s"]
-                .as_str()
-                .is_some_and(|s| s.eq_ignore_ascii_case(self.symbol))
-        {
-            return Err(socket_error(
-                "book channel or symbol does not match subscription",
-            ));
-        }
-        match kind {
-            "snapshot" if self.channel == "l4Book" => {
-                let snapshot = market::WsDepthSnapshot::deserialize(data)
-                    .map_err(|e| socket_error(&format!("invalid L4 snapshot: {e}")))?;
-                self.last_update = Some(snapshot.depth_snapshot.update_id);
-            }
-            "snapshot" if data["u"].as_u64().is_none() => {
-                return Err(Error::new(
-                    ErrorKind::DecodeFailed,
-                    "book snapshot is missing an update ID",
-                ));
-            }
-            "update" if self.channel == "l4Book" => {
-                let last = data["u"].as_u64();
-                if last
-                    .zip(self.last_update)
-                    .is_some_and(|(end, previous)| end <= previous)
-                {
-                    return Ok(DepthFrame::Stale);
-                }
-                let first = data["U"].as_u64();
-                let expected = self.last_update.and_then(|id| id.checked_add(1));
-                if first != expected || first.zip(last).is_none_or(|(start, end)| start > end) {
-                    return Ok(DepthFrame::Gap {
-                        expected,
-                        received: first,
-                    });
-                }
-                market::WsDepthUpdate::deserialize(data)
-                    .map_err(|e| socket_error(&format!("invalid L4 update: {e}")))?;
-                self.last_update = last;
-            }
-            "snapshot" => {}
-            _ => {
-                return Err(socket_error(&format!(
-                    "unsupported {} frame type: {kind}",
-                    self.channel
-                )));
-            }
-        }
-        Ok(DepthFrame::Deliver)
-    }
+    error
 }
 
 fn next_backoff(delay: &mut Duration, retry_after_seconds: Option<u64>) -> Duration {
@@ -534,7 +391,7 @@ fn socket_error(reason: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::{
-        ErrorKind, MAX_RATE_LIMIT_BACKOFF, RATE_LIMIT_RETRY_AFTER_SECONDS, map_connect_error,
+        ErrorKind, MAX_RATE_LIMIT_BACKOFF, RATE_LIMIT_RETRY_AFTER_SECONDS, handshake_error,
         next_backoff,
     };
 
@@ -544,7 +401,7 @@ mod tests {
     // retry_after_seconds floor while other status codes preserve their numeric HTTP status.
     #[test]
     fn connect_error_preserves_http_429_and_upgrade_status() {
-        let limited = map_connect_error(yawc::WebSocketError::InvalidStatusCode(429));
+        let limited = handshake_error(yawc::WebSocketError::InvalidStatusCode(429));
         assert_eq!(limited.kind, ErrorKind::ConnectionFailed);
         assert_eq!(limited.http_status, Some(429));
         assert_eq!(
@@ -553,7 +410,7 @@ mod tests {
         );
         assert!(limited.message.contains("429"));
 
-        let unavailable = map_connect_error(yawc::WebSocketError::InvalidStatusCode(503));
+        let unavailable = handshake_error(yawc::WebSocketError::InvalidStatusCode(503));
         assert_eq!(unavailable.kind, ErrorKind::ConnectionFailed);
         assert_eq!(unavailable.http_status, Some(503));
         assert_eq!(unavailable.retry_after_seconds, None);
