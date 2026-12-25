@@ -1,7 +1,7 @@
 //! Trading stream subscriptions with explicit connection and recovery events.
 use crate::{Error, ErrorKind, Market, NetworkConfig, Result};
 
-use futures::{SinkExt, StreamExt};
+use futures::{Sink, SinkExt, StreamExt};
 use serde_json::Value;
 use std::{
     collections::VecDeque,
@@ -28,6 +28,11 @@ pub use message::{Event, TypedEvent};
 pub use subscription::{Channel, Subscription};
 
 const BUFFER_CAPACITY: usize = 128;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const RATE_LIMIT_RETRY_AFTER_SECONDS: u64 = 5;
+const MAX_BACKOFF: Duration = Duration::from_secs(15);
+const MAX_RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(30);
 
 struct EventSender {
     queue: Arc<Mutex<VecDeque<Event>>>,
@@ -158,26 +163,22 @@ async fn run(url: Url, request: Subscription, command: String, sender: EventSend
             &mut delay,
         )
         .await;
-        let error = match result {
+        match result {
             Err(error) if error.kind == ErrorKind::BusinessRejected => {
                 let _ = sender.push(Event::Error { error });
                 return;
             }
-            Err(error) => error,
+            Err(error) => {
+                recover_on_ack = true;
+                let backoff = next_backoff(&mut delay, error.retry_after_seconds);
+                let reconnect_at = Instant::now() + backoff;
+                let _ = sender.push(Event::Disconnected {
+                    reason: error.message,
+                });
+                sleep_until(reconnect_at).await;
+            }
             Ok(()) => return,
-        };
-        recover_on_ack = true;
-        let mut backoff = jittered(delay);
-        if let Some(seconds) = error.retry_after_seconds {
-            // The quota cooldown is a floor for the normal reconnect backoff.
-            backoff = backoff.max(Duration::from_secs(seconds));
         }
-        let reconnect_at = Instant::now() + backoff;
-        let _ = sender.push(Event::Disconnected {
-            reason: error.message,
-        });
-        sleep_until(reconnect_at).await;
-        delay = (delay * 2).min(Duration::from_secs(15));
     }
 }
 
@@ -190,14 +191,16 @@ async fn connection(
     delay: &mut Duration,
 ) -> Result<()> {
     const IDLE: Duration = Duration::from_secs(20);
-    let mut socket = tokio::time::timeout(Duration::from_secs(10), WebSocket::connect(url.clone()))
+    let mut socket = tokio::time::timeout(CONNECT_TIMEOUT, WebSocket::connect(url.clone()))
         .await
         .map_err(|_| socket_error("WebSocket connection timed out"))?
         .map_err(handshake_error)?;
-    socket
-        .send(command.clone())
-        .await
-        .map_err(|_| socket_error("subscription could not be sent"))?;
+    send_frame(
+        &mut socket,
+        command.clone(),
+        "subscription could not be sent",
+    )
+    .await?;
 
     let mut depth = DepthStream::from_request(request);
     let mut pending = PendingAcks::new(request);
@@ -219,8 +222,12 @@ async fn connection(
                 if pong_deadline.is_some() {
                     return Err(socket_error("WebSocket pong timed out"));
                 }
-                socket.send(Frame::text(r#"{"op":"ping"}"#)).await
-                    .map_err(|_| socket_error("WebSocket ping failed"))?;
+                send_frame(
+                    &mut socket,
+                    Frame::text(r#"{"op":"ping"}"#),
+                    "WebSocket ping failed",
+                )
+                .await?;
                 pong_deadline = Some(Instant::now() + IDLE);
                 continue;
             }
@@ -305,6 +312,16 @@ fn subscribe_rejection(message: &Value) -> Error {
     }
 }
 
+async fn send_frame<S>(socket: &mut S, frame: Frame, context: &str) -> Result<()>
+where
+    S: Sink<Frame, Error = yawc::WebSocketError> + Unpin,
+{
+    tokio::time::timeout(WRITE_TIMEOUT, socket.send(frame))
+        .await
+        .map_err(|_| socket_error(&format!("{context} timed out")))?
+        .map_err(|_| socket_error(context))
+}
+
 fn gateway_error(message: &Value) -> Error {
     let detail = message["error"]
         .as_str()
@@ -317,14 +334,14 @@ fn gateway_error(message: &Value) -> Error {
     };
     let mut error = Error::new(kind, format!("WebSocket error {code}: {detail}"));
     if code == "429" {
-        error.retry_after_seconds = Some(QUOTA_BACKOFF_SECONDS);
+        error.http_status = Some(429);
+        error.retry_after_seconds = Some(RATE_LIMIT_RETRY_AFTER_SECONDS);
     }
     error
 }
 
-// The gateway advertises a five-second quota cooldown. yawc exposes only the HTTP status.
-const QUOTA_BACKOFF_SECONDS: u64 = 5;
-
+// Note: yawc 0.5.0 exposes WebSocketError::InvalidStatusCode(u16) without HTTP response headers,
+// so HTTP 429 enforces a 5s floor with exponential backoff.
 fn handshake_error(error: WebSocketError) -> Error {
     let WebSocketError::InvalidStatusCode(status) = error else {
         return socket_error("WebSocket connection failed");
@@ -337,9 +354,26 @@ fn handshake_error(error: WebSocketError) -> Error {
     let mut error = Error::new(kind, format!("WebSocket handshake returned HTTP {status}"))
         .with_http_status(status);
     if status == 429 {
-        error.retry_after_seconds = Some(QUOTA_BACKOFF_SECONDS);
+        error.retry_after_seconds = Some(RATE_LIMIT_RETRY_AFTER_SECONDS);
     }
     error
+}
+
+fn next_backoff(delay: &mut Duration, retry_after_seconds: Option<u64>) -> Duration {
+    let jittered_delay = jittered(*delay);
+    match retry_after_seconds {
+        Some(seconds) => {
+            let floor = Duration::from_secs(seconds);
+            let jitter = *delay - jittered_delay;
+            let backoff = jittered_delay.max(floor + jitter);
+            *delay = ((*delay).max(floor) * 2).min(MAX_RATE_LIMIT_BACKOFF);
+            backoff
+        }
+        None => {
+            *delay = (*delay * 2).min(MAX_BACKOFF);
+            jittered_delay
+        }
+    }
 }
 
 fn jittered(delay: Duration) -> Duration {
@@ -352,4 +386,52 @@ fn jittered(delay: Duration) -> Duration {
 
 fn socket_error(reason: &str) -> Error {
     Error::new(ErrorKind::ConnectionFailed, reason)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ErrorKind, MAX_RATE_LIMIT_BACKOFF, RATE_LIMIT_RETRY_AFTER_SECONDS, handshake_error,
+        next_backoff,
+    };
+
+    use std::time::Duration;
+
+    // Validates that HTTP 429 handshake rejections preserve http_status=429 and a non-zero
+    // retry_after_seconds floor while other status codes preserve their numeric HTTP status.
+    #[test]
+    fn connect_error_preserves_http_429_and_upgrade_status() {
+        let limited = handshake_error(yawc::WebSocketError::InvalidStatusCode(429));
+        assert_eq!(limited.kind, ErrorKind::ConnectionFailed);
+        assert_eq!(limited.http_status, Some(429));
+        assert_eq!(
+            limited.retry_after_seconds,
+            Some(RATE_LIMIT_RETRY_AFTER_SECONDS)
+        );
+        assert!(limited.message.contains("429"));
+
+        let unavailable = handshake_error(yawc::WebSocketError::InvalidStatusCode(503));
+        assert_eq!(unavailable.kind, ErrorKind::ConnectionFailed);
+        assert_eq!(unavailable.http_status, Some(503));
+        assert_eq!(unavailable.retry_after_seconds, None);
+        assert!(unavailable.message.contains("503"));
+    }
+
+    // Validates that repeated rate-limited retries start above the 5s floor and grow
+    // exponentially up to the rate-limit backoff cap.
+    #[test]
+    fn rate_limit_backoff_respects_floor_and_grows_exponentially() {
+        let mut delay = Duration::from_secs(1);
+        let first = next_backoff(&mut delay, Some(RATE_LIMIT_RETRY_AFTER_SECONDS));
+        assert!(first >= Duration::from_secs(RATE_LIMIT_RETRY_AFTER_SECONDS));
+        assert_eq!(delay, Duration::from_secs(10));
+
+        let second = next_backoff(&mut delay, Some(RATE_LIMIT_RETRY_AFTER_SECONDS));
+        assert!(second >= Duration::from_millis(7500));
+        assert_eq!(delay, Duration::from_secs(20));
+
+        let third = next_backoff(&mut delay, Some(RATE_LIMIT_RETRY_AFTER_SECONDS));
+        assert!(third >= Duration::from_secs(15));
+        assert_eq!(delay, MAX_RATE_LIMIT_BACKOFF);
+    }
 }

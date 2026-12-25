@@ -56,7 +56,9 @@ cargo run --locked --example subscribe -- '<MARKET_NAME>'
 
 Use `market_candles()` and `market_trades()` for typed Trading history, and `WealthClient::fund_summaries()` for typed funds. The corresponding `candles_json()`, `recent_trades_json()` and `funds_json()` methods preserve the gateway fields. For WebSocket subscriptions, `EventStream::next_typed()` decodes each payload using the market chosen at subscribe time and also delivers connection, recovery and gap events. Use `next()` for raw JSON events.
 
-For a new project, add a path dependency with `cargo add sodex-sdk --path /path/to/sodex-sdk-rs` and add `tokio` with `macros,rt`. The SDK enables `http` and `ws` by default. Enable `evm` to use ValueChain's Alloy provider and ERC-20 bindings. See [gateway response types and contribution checks](CONTRIBUTING.md) and the [changelog](CHANGELOG.md).
+Once the SDK is published to crates.io, add it to a new project with `cargo add sodex-sdk`. To try the SDK before release or work with a local checkout, use `cargo add sodex-sdk --path /path/to/sodex-sdk-rs`.
+
+For the example above, also add Tokio with `cargo add tokio --features macros,rt`. The SDK enables `http` and `ws` by default. Enable `evm` to use ValueChain's Alloy provider and ERC-20 bindings. See [gateway response types and contribution checks](CONTRIBUTING.md) and the [changelog](CHANGELOG.md).
 
 Browse the [runnable examples](examples/README.md) for 34 Rust examples covering order recovery, Trading and Wealth Builder fees, strategies, streams and ValueChain workflows. Write examples accept a Foundry keystore with `--submit --keystore <name>`.
 

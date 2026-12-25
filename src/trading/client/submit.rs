@@ -218,7 +218,7 @@ impl TradingClient {
                     match error.http_status {
                         Some(429) => !middleware_limit,
                         _ => body.is_none_or(|body| {
-                            !body["code"].as_i64().is_some_and(|code| code != 0)
+                            body["code"].as_i64().is_none_or(|code| code == 0)
                                 || registration_indeterminate(body)
                         }),
                     }

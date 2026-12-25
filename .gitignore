@@ -1,3 +1,20 @@
-/target/
+# Cargo build artifacts
+target/
+
+# Rustfmt backups and compiler crash reports
+**/*.rs.bk
+rustc-ice-*.txt
+
+# LLVM profiling and coverage data
+*.profraw
+*.profdata
+
+# JetBrains IDEs (RustRover, IntelliJ IDEA, CLion)
+.idea/
+*.iml
+
+# Visual Studio Code
+.vscode/
+*.code-workspace
 
 /.local/
